@@ -179,6 +179,37 @@ export function formatValue(
   return v;
 }
 
+/**
+ * A finding's `details.reason` for people. The engine stores machine codes («missing», «no_dates»,
+ * «not_required_by:LC v2»): known codes become words in the interface language, unknown codes are not shown.
+ * A reason that already is a sentence (written by the engine in the deal's language) stays as it is.
+ */
+export function reasonText(reason: unknown, t: (k: string) => string): string | null {
+  if (typeof reason !== "string" || !reason.trim()) return null;
+  const code = /^([a-z][a-z0-9]*(?:_[a-z0-9]+)*)(?::.*)?$/.exec(reason.trim());
+  if (!code) return reason;
+  const key = `deal.check.reasonCode.${code[1]}`;
+  const label = t(key);
+  return label && label !== key ? label : null;
+}
+
+/**
+ * What to warn about on a document that was read: the reader's own warning (stored as `statusMessage` on a ready
+ * document — e.g. «the AI is unavailable, the text layer was used»), or, when the AI is on for this server but the
+ * document was still read from the text layer, a plain «check the values» line. Null when there is nothing to say.
+ */
+export function extractionWarning(
+  doc: Pick<DocumentVersion, "status" | "statusMessage" | "extractor">,
+  aiEnabled: boolean,
+  t: (k: string) => string,
+): string | null {
+  if (doc.status !== "ready") return null;
+  const own = doc.statusMessage?.trim();
+  if (own) return own;
+  if (doc.extractor === "text" && aiEnabled) return t("deal.docs.textFallback");
+  return null;
+}
+
 /** Run counters line used in history lists. */
 export function runCounters(run: CheckRun): { ok: number; discrepancy: number; needs_review: number; not_applicable: number } {
   return run.result?.summary ?? { ok: 0, discrepancy: 0, needs_review: 0, not_applicable: 0 };
@@ -296,7 +327,6 @@ export function countTicks(raw: string | null): number {
   }
 }
 
-export const UPLOAD_ACCEPT = ".pdf,.docx,.txt,.html,.htm,.jpg,.jpeg,.png,.webp,application/pdf,image/*,text/plain,text/html";
 export const UPLOAD_MAX_MB = 20;
 
 /** Doc types selectable on upload (LC_AMENDMENT included so MT707 can be uploaded explicitly). */
@@ -382,6 +412,58 @@ export function repeats(a: string, others: string[], threshold = 0.6): boolean {
   });
 }
 
+export interface PassedRuleGroup {
+  ruleCode: string;
+  /** "ok" — every finding of the rule passed; "not_applicable" — none applied; "mixed" — some of each */
+  status: "ok" | "not_applicable" | "mixed";
+  /** title of the first finding (used when the catalog has no name for the rule) */
+  title: string;
+  /** documents the rule looked at, each with the first page it was read on (LC refs only when nothing else) */
+  docs: Array<{ label: string; page: number | null }>;
+}
+
+/**
+ * The «Совпадает» list for paper: one line per rule (not one per finding) with the documents it covered —
+ * «04 · Номера документов — INV-045 v1 (стр. 1), CO v1 (стр. 1)». Rules in code order.
+ */
+export function groupPassedByRule(findings: Finding[]): PassedRuleGroup[] {
+  const groups = new Map<string, { list: Finding[] }>();
+  for (const f of findings) {
+    const g = groups.get(f.ruleCode) ?? { list: [] };
+    g.list.push(f);
+    groups.set(f.ruleCode, g);
+  }
+  return [...groups.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([ruleCode, { list }]) => {
+      const ok = list.filter((f) => f.status === "ok").length;
+      const status: PassedRuleGroup["status"] = ok === list.length ? "ok" : ok === 0 ? "not_applicable" : "mixed";
+      const refs = uniqueRefs(list.flatMap((f) => f.refs));
+      const shipping = refs.filter((r) => r.docType !== "LC" && r.docType !== "LC_AMENDMENT");
+      const pages = new Map<string, number | null>();
+      for (const r of shipping.length ? shipping : refs) {
+        const cur = pages.get(r.docLabel);
+        if (!pages.has(r.docLabel)) pages.set(r.docLabel, r.page);
+        else if (r.page != null && (cur == null || r.page < cur)) pages.set(r.docLabel, r.page);
+      }
+      return { ruleCode, status, title: list[0].title, docs: [...pages.entries()].map(([label, page]) => ({ label, page })) };
+    });
+}
+
+/** A CSS string literal for `content:` (quotes and backslashes escaped, no way out of the <style> block). */
+export function cssContentString(s: string): string {
+  return `"${s.replace(/[<>]/g, "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]+/g, " ")}"`;
+}
+
+/** «стр. {n} из {m}» → `"стр. " counter(page) " из " counter(pages)` for a page margin box. */
+export function cssPageCounter(template: string): string {
+  return template
+    .split(/(\{n\}|\{m\})/)
+    .filter((p) => p !== "")
+    .map((p) => (p === "{n}" ? "counter(page)" : p === "{m}" ? "counter(pages)" : cssContentString(p)))
+    .join(" ");
+}
+
 /** Document order for lists shown to the bank: LC, invoice, packing list, CMR, certificate, the rest. */
 export function byDocOrder<T extends { docType: DocType }>(list: T[]): T[] {
   return [...list].sort((a, b) => docTypeOrder(a.docType) - docTypeOrder(b.docType));
@@ -401,6 +483,16 @@ export interface TimelineMark {
   state: TimelineMarkState;
   /** days from today (negative = in the past) */
   days: number;
+  /**
+   * A second date the mark explains itself with: on «Отгрузка» at the actual shipment date — the LC's latest
+   * shipment date («последний день 20.11»); on «Подача» at the legal last day — the earlier working day
+   * recommended when that day is a weekend or holiday («лучше до пт 27.11»).
+   */
+  sub?: { kind: "latest" | "recommended"; date: string };
+  /** «Отгрузка» only: the mark is the actual shipment (from the transport document), not the deadline. */
+  shipped?: boolean;
+  /** «Отгрузка» only: shipped after the latest shipment date by this many days. */
+  lateBy?: number;
 }
 
 export interface TimelineDot {
@@ -433,9 +525,34 @@ const MARK_KIND: Partial<Record<RoadmapTask["kind"], TimelineMarkKey>> = {
   expiry: "expiry",
 };
 
+const TRANSPORT_DOCS: DocType[] = ["CMR", "BILL_OF_LADING", "AIR_WAYBILL"];
+/** computeDeadlines' «no actual shipment date yet» warning, in the three languages it is written in */
+const NO_ACTUAL_SHIPMENT = ["Фактическая дата отгрузки ещё неизвестна", "Haqiqiy jo'natish sanasi hali noma'lum", "Actual shipment date is not known yet"];
+
 /**
- * Positions of the LC dates on one axis: issue → latest shipment → last presentation day → expiry, plus today.
+ * The date the goods were actually shipped (taken over by the carrier), or null while it is not known.
+ * `deadlines.shipmentDate` is «actual or planned, else the latest shipment date»; it is the actual one only when a
+ * transport document (CMR / B/L / AWB) is read and the date is not the deal's plan or the latest-date fallback.
+ * When the server says where the date came from (`shipmentSource`), that wins.
+ */
+export function actualShipmentDate(detail: Pick<DealDetail, "deadlines" | "documents" | "deal">): string | null {
+  const dl = detail.deadlines;
+  if (!dl?.shipmentDate) return null;
+  const source = (dl as { shipmentSource?: string | null }).shipmentSource;
+  if (source !== undefined) return source === "actual" ? dl.shipmentDate : null;
+  const transport = detail.documents.some((d) => !d.superseded && d.status === "ready" && TRANSPORT_DOCS.includes(d.docType));
+  if (!transport) return null;
+  if (detail.deal.plannedShipmentDate && dl.shipmentDate === detail.deal.plannedShipmentDate) return null;
+  if (dl.warnings.some((w) => NO_ACTUAL_SHIPMENT.some((p) => w.startsWith(p)))) return null;
+  return dl.shipmentDate;
+}
+
+/**
+ * Positions of the LC dates on one axis: issue → shipment → last presentation day → expiry, plus today.
  * Dates come only from the LC terms (issue), computeDeadlines and roadmap tasks — nothing is invented.
+ * «Отгрузка» stands at the actual shipment date once it is known (done when on time, late otherwise, the LC's
+ * latest date as its sub-line), else at the latest shipment date. «Подача» stands at the legal last presentation
+ * day — overdue days count from it — with the recommended earlier working day as its sub-line.
  * Today far outside the LC period sits at the edge (clamped) so the LC dates keep their room.
  * Dots: done tasks and hard deadlines that are not one of the marks, grouped by date, inside the axis range.
  */
@@ -444,12 +561,17 @@ export function timelineModel(
   issueDate: string | null,
   tasks: RoadmapTask[],
   today: string,
+  /** actual shipment date (see actualShipmentDate); null while the goods are not shipped */
+  actualShipment: string | null = null,
 ): TimelineModel | null {
-  const presentation = deadlines.recommendedPresentationDate ?? deadlines.lastPresentationDate;
+  const latest = deadlines.latestShipmentDate;
+  const shipped = actualShipment && !Number.isNaN(dayNum(actualShipment)) ? actualShipment : null;
+  const last = deadlines.lastPresentationDate ?? deadlines.recommendedPresentationDate;
+  const rec = deadlines.recommendedPresentationDate;
   const raw: Array<{ key: TimelineMarkKey; date: string | null }> = [
     { key: "issue", date: issueDate },
-    { key: "shipment", date: deadlines.latestShipmentDate },
-    { key: "presentation", date: presentation },
+    { key: "shipment", date: shipped ?? latest },
+    { key: "presentation", date: last },
     { key: "expiry", date: deadlines.expiryDate },
   ];
   const known = raw.filter((r): r is { key: TimelineMarkKey; date: string } => !!r.date && !Number.isNaN(dayNum(r.date)));
@@ -486,13 +608,22 @@ export function timelineModel(
       const n = dayNum(r.date);
       const days = n - t;
       let state: TimelineMarkState;
+      const mark: Pick<TimelineMark, "sub" | "lateBy" | "shipped"> = {};
       if (r.key === "issue") state = days <= 0 ? "past" : "upcoming";
       // the expiry is a date, not a task: it passes («Истёк») or the LC is closed after presentation
       else if (r.key === "expiry") state = days < 0 ? (kindDone("presentation") ? "closed" : "expired") : "upcoming";
-      else if (kindDone(r.key)) state = "done";
+      // the goods are shipped: the mark is the fact, not the deadline — on time is done, after it is late
+      else if (r.key === "shipment" && shipped) {
+        const late = latest ? dayNum(shipped) - dayNum(latest) : 0;
+        state = late > 0 ? "overdue" : "done";
+        mark.shipped = true;
+        if (late > 0) mark.lateBy = late;
+        if (latest && latest !== shipped) mark.sub = { kind: "latest", date: latest };
+      } else if (kindDone(r.key)) state = "done";
       else if (days < 0) state = "overdue";
       else state = "upcoming";
-      return { key: r.key, date: r.date, pos: pos(n), state, days };
+      if (r.key === "presentation" && rec && rec !== r.date) mark.sub = { kind: "recommended", date: rec };
+      return { key: r.key, date: r.date, pos: pos(n), state, days, ...mark };
     })
     .sort((a, b) => a.pos - b.pos || raw.findIndex((r) => r.key === a.key) - raw.findIndex((r) => r.key === b.key));
 

@@ -17,6 +17,7 @@ import { cx, fileSize } from "@/components/ui/utils";
 import { tashkentParts } from "@/components/shell/format";
 import {
   builderHref,
+  extractionWarning,
   groupDocuments,
   requiredCoverage,
   type DocGroup,
@@ -240,6 +241,7 @@ export function DocumentsTab({
                     dealId={deal.id}
                     group={g}
                     openFindings={openByDoc.get(g.latest.id) ?? 0}
+                    aiEnabled={detail.ai.enabled}
                     onNewVersion={() => setNewVersionOf(g)}
                     onDelete={setDeleting}
                   />
@@ -319,12 +321,15 @@ function DocRow({
   dealId,
   group,
   openFindings,
+  aiEnabled,
   onNewVersion,
   onDelete,
 }: {
   dealId: string;
   group: DocGroup;
   openFindings: number;
+  /** the AI reads documents on this server: a «текст» extraction then means it fell back */
+  aiEnabled: boolean;
   onNewVersion: () => void;
   onDelete: (d: DocumentVersion) => void;
 }) {
@@ -334,6 +339,7 @@ function DocRow({
   const size = fileSize(d.sizeBytes);
   const when = tashkentParts(d.createdAt);
   const busy = d.status === "processing" || d.status === "uploaded";
+  const warning = extractionWarning(d, aiEnabled, t);
 
   return (
     <div className={cx("p-4 md:px-6 md:py-5", busy && "bg-amber-soft/40")}>
@@ -391,6 +397,12 @@ function DocRow({
               role="alert"
             >
               {d.statusMessage}
+            </p>
+          ) : null}
+          {warning ? (
+            <p className="mt-2 mb-0 flex items-start gap-1.5 text-sm font-semibold text-amber-ink">
+              <Icon name="alert" size={15} className="mt-0.5 flex-none" />
+              <span className="min-w-0">{warning}</span>
             </p>
           ) : null}
         </div>

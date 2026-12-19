@@ -6,20 +6,27 @@
  */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
+import type { DealDetail } from "@/lib/types";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Icon } from "@/components/ui/Icon";
 import { cx } from "@/components/ui/utils";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { DealToolFrame } from "./DealToolFrame";
-import { chatPayload, fmtIsoDate, money, parseStoredChat, type ChatMessage } from "./format";
+import { chatPayload, fmtIsoDate, money, parseStoredChat, shippingDocCount, type ChatMessage } from "./format";
 import { useDeal } from "./useDeal";
 
-/** Typing dots and the streaming caret (scoped to the chat; off with reduced motion). */
+/**
+ * The chat window is exactly one screen: top bar + window (+ the phone tab bar, which has its own room as body
+ * padding). The site footer is not rendered under it, so only the message list scrolls — never the page around it.
+ * Typing dots and the streaming caret (scoped to the chat; off with reduced motion).
+ */
 const CHAT_CSS = `
 .chat-shell{height:calc(100dvh - var(--nav-h))}
-@media (max-width:640px){.chat-shell{height:calc(100dvh - var(--nav-h) - 80px - env(safe-area-inset-bottom))}
-html:has(textarea:focus) .chat-shell{height:calc(100dvh - var(--nav-h) - 8px - env(safe-area-inset-bottom))}}
+html:has(.chat-shell) .app-footer{display:none}
+@media (max-width:640px){html:has(.bottom-bar) .chat-shell{height:calc(100dvh - var(--nav-h) - var(--bottom-bar-h) - env(safe-area-inset-bottom))}
+html:has(textarea:focus) .chat-shell{height:calc(100dvh - var(--nav-h) - 8px - env(safe-area-inset-bottom))}
+html:has(textarea:focus) body:has(.chat-shell){padding-bottom:calc(8px + env(safe-area-inset-bottom))}}
 .chat-dots{display:inline-flex;gap:4px}
 .chat-dots span{width:6px;height:6px;border-radius:50%;background:currentColor;animation:chat-dot 1.1s ease-in-out infinite}
 .chat-dots span:nth-child(2){animation-delay:.15s}.chat-dots span:nth-child(3){animation-delay:.3s}
@@ -40,6 +47,19 @@ function loadHistory(dealId: string): ChatMessage[] {
   }
 }
 
+/** An error answer from our own server: its message is already in the user's language. */
+class ChatHttpError extends Error {}
+
+/**
+ * Text for a failed request. Only our server's own messages are shown as they are; the browser's network errors
+ * («Failed to fetch», «Load failed», «NetworkError…») are English and technical — they become the localized line.
+ */
+export function chatErrorText(e: unknown, t: (k: string) => string, online = typeof navigator === "undefined" ? true : navigator.onLine): string {
+  if (e instanceof ChatHttpError && e.message) return e.message;
+  if (!online || e instanceof TypeError) return t("tools.chat.offline");
+  return t("tools.chat.error");
+}
+
 async function errorMessage(res: Response, fallback: string): Promise<string> {
   try {
     const ct = res.headers.get("content-type") ?? "";
@@ -51,6 +71,15 @@ async function errorMessage(res: Response, fallback: string): Promise<string> {
     /* ignore */
   }
   return fallback;
+}
+
+/**
+ * Starter questions fit the deal: «Объясни расхождения» only when the last check found some — otherwise it leads to
+ * an empty (and billed) answer; a deal without open discrepancies gets «Что сделать на этой неделе?».
+ */
+export function starterQuestions(data: Pick<DealDetail, "latestRun"> | null, t: (k: string) => string): string[] {
+  const open = data?.latestRun?.result?.summary.discrepancy ?? 0;
+  return [t("tools.chat.q1"), t("tools.chat.q2"), open > 0 ? t("tools.chat.q3") : t("tools.chat.qWeek")];
 }
 
 export function DealChat({ dealId }: { dealId: string }) {
@@ -145,7 +174,7 @@ export function DealChat({ dealId }: { dealId: string }) {
           cache: "no-store",
           signal: ctrl.signal,
         });
-        if (!res.ok || !res.body) throw new Error(await errorMessage(res, t("tools.chat.error")));
+        if (!res.ok || !res.body) throw new ChatHttpError(await errorMessage(res, t("tools.chat.error")));
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         for (;;) {
@@ -158,7 +187,7 @@ export function DealChat({ dealId }: { dealId: string }) {
         putLast(acc);
       } catch (e) {
         const aborted = ctrl.signal.aborted || (e instanceof DOMException && e.name === "AbortError");
-        if (!aborted) setError(e instanceof Error && e.message ? e.message : t("tools.chat.error"));
+        if (!aborted) setError(chatErrorText(e, t));
       } finally {
         // drop an empty assistant bubble (error before the first token, or stopped immediately)
         if (!acc.trim()) setMessages((ms) => (ms.length && ms[ms.length - 1].role === "assistant" && !ms[ms.length - 1].content.trim() ? ms.slice(0, -1) : ms));
@@ -202,7 +231,7 @@ export function DealChat({ dealId }: { dealId: string }) {
     }
   };
 
-  const suggestions = [t("tools.chat.q1"), t("tools.chat.q2"), t("tools.chat.q3")];
+  const suggestions = starterQuestions(data, t);
   /** Under a conversation: only the questions not asked yet. */
   const asked = new Set(messages.filter((m) => m.role === "user").map((m) => m.content.trim()));
   const nextQuestions = suggestions.filter((q) => !asked.has(q));
@@ -210,7 +239,8 @@ export function DealChat({ dealId }: { dealId: string }) {
   const facts = [
     terms?.amount != null ? money(terms.amount, terms.currency, lang) : null,
     terms?.latestShipmentDate ? t("tools.chat.ctxShip", { d: fmtIsoDate(terms.latestShipmentDate) }) : null,
-    data ? t("tools.chat.ctxDocs", { n: data.documents.filter((d) => !d.superseded).length }) : null,
+    // shipping documents only — the LC is the deal's basis, not one of «its documents» (same count as the tab and /deals)
+    data ? t("tools.chat.ctxDocs", { n: shippingDocCount(data.documents) }) : null,
   ].filter((x): x is string => !!x);
 
   return (
@@ -265,13 +295,14 @@ export function DealChat({ dealId }: { dealId: string }) {
                     </ul>
                   ) : null}
                 </div>
-                <FadeRow label={t("tools.chat.quick")} className="no-scrollbar flex w-full max-w-[560px] gap-2 overflow-x-auto max-sm:-mx-4 max-sm:w-[calc(100%+2rem)] max-sm:max-w-none max-sm:px-4 sm:flex-wrap sm:justify-center [&>button]:shrink-0">
+                {/* three short questions wrap onto two lines on a phone — nothing hides past the edge */}
+                <div role="group" aria-label={t("tools.chat.quick")} className="flex w-full max-w-[560px] flex-wrap justify-center gap-2">
                   {suggestions.map((q, i) => (
-                    <button key={i} type="button" className="chip min-h-11 text-[0.92rem]" onClick={() => void send(q)} disabled={streaming}>
+                    <button key={i} type="button" className="chip min-h-11 max-w-full whitespace-normal text-center text-[0.92rem]" onClick={() => void send(q)} disabled={streaming}>
                       {q}
                     </button>
                   ))}
-                </FadeRow>
+                </div>
               </div>
             ) : (
               <ol className="m-0 grid list-none gap-6 p-0">

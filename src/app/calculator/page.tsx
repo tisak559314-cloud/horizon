@@ -1,7 +1,8 @@
-import type { Metadata } from "next";
+import { pageMetadata } from "@/components/shell/meta";
 import { CalculatorView } from "@/components/tools/CalculatorView";
 
-export const metadata: Metadata = { title: "Калькулятор задержки оплаты" };
+// translated per the aniq_lang cookie
+export const generateMetadata = () => pageMetadata("meta.calculator");
 
 export default function CalculatorPage() {
   return <CalculatorView />;

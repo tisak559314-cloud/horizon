@@ -26,13 +26,20 @@ const BANK: Record<Lang, string> = {
   en: "The bank makes the final decision on documentary compliance.",
 };
 
+const CITE: Record<Lang, string> = {
+  ru: "«правило 10, PL-01 v1»",
+  uz: "«10-qoida, PL-01 v1»",
+  en: "\"rule 10, PL-01 v1\"",
+};
+
 function systemPrompt(context: string, lang: Lang): string {
   const langName = { ru: "Russian", uz: "Uzbek (Latin script)", en: "English" }[lang];
   return [
     "You are Aniq's assistant for ONE documentary letter of credit deal of an Uzbek exporter.",
     `Answer in ${langName} unless the user clearly writes in another language. Plain words, short: at most 8 sentences or a short list.`,
     "Answer only about this deal, using the data in <deal_context>. If something is not in the context, say so and suggest what to upload or check — do not guess.",
-    "When you mention a problem, cite the finding (rule number and document label, e.g. \"rule 10, PL-01 v1\").",
+    `When you mention a problem, cite the rule number and document label in ${langName}: ${CITE[lang]}.`,
+    `Write every word in ${langName}. Never copy English words, abbreviations or field names (rule, days, daysLeft, latestShipment…) from the context into a non-English answer; translate them. Dates as DD.MM.YYYY, weekday names in ${langName}.`,
     "Copy numbers and dates from the context; do not recompute money or deadlines. Never advise changing a number in a document to match the LC — a corrected document must be issued as a new version.",
     "When the topic is compliance or payment, remind that the bank makes the final decision. Never promise payment.",
     "",
@@ -123,13 +130,24 @@ export function parseChatContext(context: string): ParsedChatContext {
     if (line.startsWith("- ")) {
       const item = line.slice(2).trim();
       if (section === "CHECK") {
-        const m = /^\[(discrepancy|needs_review)\] rule (\d+): (.*?) — (.*?)(?: \| action: (.*))?$/.exec(item);
-        if (m) c.findings.push({ status: m[1] as CtxFinding["status"], rule: m[2], title: m[3], message: m[4], action: m[5] ?? null });
+        // "rule 10" / "правило 10" / "10-qoida" (the context cites rules in the chat language)
+        const m = /^\[(discrepancy|needs_review)\] (?:(?:rule|правило) (\d+)|(\d+)-qoida): (.*?) — (.*?)(?: \| action: (.*))?$/.exec(item);
+        if (m) c.findings.push({ status: m[1] as CtxFinding["status"], rule: m[2] ?? m[3], title: m[4], message: m[5], action: m[6] ?? null });
       } else if (section === "TASKS") {
-        const hard = / \[hard deadline\]$/.test(item);
-        const body = item.replace(/ \[hard deadline\]$/, "");
-        const m = /^(.*?) — (\d{2}\.\d{2}\.\d{4}) \((-?\d+) days\)$/.exec(body);
-        c.tasks.push(m ? { title: m[1], date: m[2], days: Number(m[3]), hard } : { title: body, date: null, days: null, hard });
+        const HARD_RE = / \[(?:hard deadline|жёсткий срок|qat'iy muddat)\]$/;
+        const hard = HARD_RE.test(item);
+        const body = item.replace(HARD_RE, "");
+        // "Title — 27.11.2026 (через 3 дн.)" in any language; days come from today and the date, not from the words
+        const m = /^(.*?) — (\d{2}\.\d{2}\.\d{4})(?: \(([^)]*)\))?$/.exec(body);
+        if (m) {
+          const todayIso = dmyToIso(c.today);
+          const dueIso = dmyToIso(m[2]);
+          const legacy = m[3] ? /^(-?\d+) days$/.exec(m[3]) : null;
+          const days = legacy ? Number(legacy[1]) : todayIso && dueIso ? diffDays(todayIso, dueIso) : null;
+          c.tasks.push({ title: m[1], date: m[2], days, hard });
+        } else {
+          c.tasks.push({ title: body, date: null, days: null, hard });
+        }
       }
       continue;
     }

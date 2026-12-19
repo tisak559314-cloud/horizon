@@ -22,6 +22,9 @@ import { tashkentParts } from "@/components/shell/format";
 import { refMeaning, refPlace, ruleTitle } from "@/components/deal/FindingCard";
 import {
   byDocOrder,
+  cssContentString,
+  cssPageCounter,
+  groupPassedByRule,
   keepNumbers,
   prettyModel,
   readManualChecks,
@@ -50,6 +53,7 @@ const TOP: Record<FindingStatus, string> = {
   not_applicable: "border-t-[#c9ccd6]",
 };
 const cell = "border border-[#c9ccd6] px-2 py-1.5 align-top";
+
 
 export default function ReportPage() {
   return (
@@ -146,7 +150,8 @@ function Report() {
     detail.deal.lcNumber ?? detail.effectiveTerms?.lcNumber ?? "—";
   const nOk = passed.filter((f) => f.status === "ok").length;
   const nNa = passed.length - nOk;
-  const matchedLine = [t("deal.report.matchedN", { n: nOk }), ...(nNa ? [t("deal.report.naN", { n: nNa })] : [])].join(" · ");
+  // one heading carries the counts («Совпадает (25)»); the toggle under it only says what it opens
+  const passedHeading = [t("deal.report.passedH", { n: nOk }), ...(nNa ? [t("deal.report.naH", { n: nNa })] : [])].join(" · ");
   const runDate = `${fmtDate(created.day)} ${created.time}`;
   const h2 =
     "m-0 mb-2.5 font-display text-[1.02rem] font-bold tracking-[-0.02em] print:text-[14px]";
@@ -167,9 +172,15 @@ function Report() {
         </Button>
       </div>
 
-      {/* paper: A4 with even margins; headings stay with what follows, table rows and cards are not split */}
+      {/* paper: A4 with even margins; headings stay with what follows, table rows, list items and finding cards are
+          not split (whole sections may break); every sheet carries the LC number and «стр. N из M» at the bottom,
+          so loose sheets can be put back together */}
       <style>{`@media print {
-  @page { size: A4; margin: 14mm 14mm 16mm; }
+  @page {
+    size: A4; margin: 14mm 14mm 18mm;
+    @bottom-left { content: ${cssContentString(`${lcNumber} · ${t("deal.report.title")}`)}; font: 9px/1.2 sans-serif; color: #5c6172; }
+    @bottom-right { content: ${cssPageCounter(t("deal.report.pageOf"))}; font: 9px/1.2 sans-serif; color: #5c6172; }
+  }
   .report h2, .report h3 { break-after: avoid; }
   .report tr, .report li, .report article article { break-inside: avoid; }
   .report thead { display: table-header-group; }
@@ -242,49 +253,18 @@ function Report() {
           </section>
         )}
 
-        <section className="mt-6 break-inside-avoid">
-          <h2 className={h2}>{t("deal.report.inputs")}</h2>
-          <table className="w-full border-collapse text-[12px]">
-            <tbody>
-              {detail.lc && (
-                <tr className="border-b border-[#e1e3ea]">
-                  <td className="w-[42%] py-1.5 pr-3 text-ink-3">
-                    {t("doctype.LC")}
-                  </td>
-                  <td className="py-1.5 font-semibold">
-                    {lcNumber} ·{" "}
-                    {detail.lc.confirmed
-                      ? t("deal.terms.confirmed")
-                      : t("deal.terms.unconfirmedShort")}
-                  </td>
-                </tr>
-              )}
-              {inputs.map((d) => (
-                <tr
-                  key={d.id}
-                  className="border-b border-[#e1e3ea] last:border-b-0"
-                >
-                  <td className="py-1.5 pr-3 text-ink-3">
-                    {t(`doctype.${d.docType}`)}
-                  </td>
-                  <td className="py-1.5 font-semibold">
-                    {d.label} v{d.version}
-                    {d.superseded ? ` (${t("deal.docs.superseded")})` : ""}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-
         {r.aiSummary && (
-          <section className="mt-6 break-inside-avoid">
-            <h2 className={h2}>
-              {t("deal.report.verdict")}: {t(`verdict.${r.aiSummary.verdict}`)}
-            </h2>
-            <p className="m-0 mb-3 text-[14px] font-semibold">
-              {r.aiSummary.headline}
-            </p>
+          // the conclusion comes right after the counts — on paper it starts on page 1; the section may break
+          // between its lists, only the heading with its first line is kept together
+          <section className="mt-6">
+            <div className="break-inside-avoid">
+              <h2 className={h2}>
+                {t("deal.report.verdict")}: {t(`verdict.${r.aiSummary.verdict}`)}
+              </h2>
+              <p className="m-0 mb-3 text-[14px] font-semibold">
+                {r.aiSummary.headline}
+              </p>
+            </div>
             <div className={cx("grid gap-4", cons.length > 0 && "sm:grid-cols-2 print:grid-cols-2")}>
               {cons.length > 0 ? (
                 <div>
@@ -330,6 +310,41 @@ function Report() {
             </p>
           </section>
         )}
+
+        <section className="mt-6 break-inside-avoid">
+          <h2 className={h2}>{t("deal.report.inputs")}</h2>
+          <table className="w-full border-collapse text-[12px]">
+            <tbody>
+              {detail.lc && (
+                <tr className="border-b border-[#e1e3ea]">
+                  <td className="w-[42%] py-1.5 pr-3 text-ink-3">
+                    {t("doctype.LC")}
+                  </td>
+                  <td className="py-1.5 font-semibold">
+                    {lcNumber} ·{" "}
+                    {detail.lc.confirmed
+                      ? t("deal.terms.confirmed")
+                      : t("deal.terms.unconfirmedShort")}
+                  </td>
+                </tr>
+              )}
+              {inputs.map((d) => (
+                <tr
+                  key={d.id}
+                  className="border-b border-[#e1e3ea] last:border-b-0"
+                >
+                  <td className="py-1.5 pr-3 text-ink-3">
+                    {t(`doctype.${d.docType}`)}
+                  </td>
+                  <td className="py-1.5 font-semibold">
+                    {d.label} v{d.version}
+                    {d.superseded ? ` (${t("deal.docs.superseded")})` : ""}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
 
         {run.diff &&
           (run.diff.closed.length > 0 || run.diff.opened.length > 0) && (
@@ -460,14 +475,13 @@ function Report() {
         {result && passed.length > 0 && (
           <section className="mt-6">
             <h2 className={h2}>
-              {t("deal.check.passedTitle", { n: passed.length })}
+              {passedHeading}
             </h2>
             {/* screen: the full table behind a toggle — the bank reader gets to the checklist and signature first */}
             <details className="group print:hidden">
               <summary className="-ml-1 inline-flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-x-2 rounded-pill px-1 text-[12px] font-semibold text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
                 <Icon name="chevron-down" size={16} className="transition-transform group-open:rotate-180" />
-                {matchedLine}
-                <span className="font-normal text-ink-3">· {t("deal.report.showTable")}</span>
+                {t("deal.report.showTable")}
               </summary>
               <div className="mt-2">
             {/* phones: one block per rule — code, name and status on a line, the text under them at full width */}
@@ -530,15 +544,24 @@ function Report() {
             </table>
               </div>
             </details>
-            {/* paper: one compact two-column list — code · name · page, no pill on every row */}
+            {/* paper: one line per rule with the documents it covered and where — not one line per finding */}
             <div className="hidden print:block">
-              <p className="m-0 mb-1.5 font-semibold">{matchedLine}</p>
-              <ul className="m-0 columns-2 gap-x-6 p-0 text-[12px] leading-snug" style={{ listStyle: "none" }}>
-                {passed.map((f) => (
-                  <li key={f.id} className="mb-0.5 break-inside-avoid">
-                    <strong className="tabular-nums">{f.ruleCode}</strong> · {ruleTitle(f.ruleCode, lang) || f.title}
-                    {f.status === "not_applicable" ? <span className="text-ink-3"> · {t("status.not_applicable").toLowerCase()}</span> : null}
-                    {firstPage(f) != null ? <span className="text-ink-3"> · {t("deal.check.page", { n: firstPage(f)! })}</span> : null}
+              <ul className="m-0 grid gap-0.5 p-0 text-[12px] leading-snug" style={{ listStyle: "none" }}>
+                {groupPassedByRule(passed).map((g) => (
+                  <li key={g.ruleCode} className="break-inside-avoid pl-7 -indent-7">
+                    <strong className="inline-block w-7 indent-0 tabular-nums">{g.ruleCode}</strong>
+                    {ruleTitle(g.ruleCode, lang) || g.title}
+                    {g.status === "not_applicable" ? (
+                      <span className="text-ink-3"> · {t("status.not_applicable").toLowerCase()}</span>
+                    ) : null}
+                    {g.docs.length > 0 ? (
+                      <span className="text-ink-2">
+                        {" — "}
+                        {g.docs
+                          .map((d) => (d.page != null ? `${d.label} (${t("deal.check.page", { n: d.page })})` : d.label))
+                          .join(", ")}
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>
@@ -646,11 +669,6 @@ function Report() {
       </article>
     </div>
   );
-
-  function firstPage(f: (typeof findings)[number]): number | null {
-    const p = uniqueRefs(f.refs).map((x) => x.page).filter((x): x is number => x != null);
-    return p.length ? Math.min(...p) : null;
-  }
 
   function docList(f: (typeof findings)[number]): string {
     return [...new Set(uniqueRefs(f.refs).map((x) => refPlace(x, t)))].join(

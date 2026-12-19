@@ -59,7 +59,23 @@ export function mainFee(d: FeesData): BankFeeEstimate | null {
   return d.estimates.find((e) => KIND[e.tariffItem] === "discrepancy") ?? d.estimates[0] ?? null;
 }
 
-export function BankFees({ dealId, bankRole, bankName, onData }: { dealId: string; bankRole: BankRole; bankName: string | null; onData?: (d: FeesData) => void }) {
+/**
+ * `checked` — a check has counted the discrepant documents. Without one the discrepancy formula («3 × 440 000 × 0»)
+ * would state a result that does not exist, so only the tariff rule is shown.
+ */
+export function BankFees({
+  dealId,
+  bankRole,
+  bankName,
+  onData,
+  checked = true,
+}: {
+  dealId: string;
+  bankRole: BankRole;
+  bankName: string | null;
+  onData?: (d: FeesData) => void;
+  checked?: boolean;
+}) {
   const { t, lang } = useI18n();
   const [data, setData] = useState<{ estimates: BankFeeEstimate[]; discrepantDocuments: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -145,7 +161,7 @@ export function BankFees({ dealId, bankRole, bankName, onData }: { dealId: strin
 
       {data && main ? (
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-          <MainFee e={main} lang={lang} />
+          <MainFee e={main} lang={lang} checked={checked} dealId={dealId} />
           {rest.length ? (
             <Card className="grid content-start gap-1" aria-labelledby="fees-ref-h">
               <h3 id="fees-ref-h" className="h4">
@@ -167,8 +183,8 @@ export function BankFees({ dealId, bankRole, bankName, onData }: { dealId: strin
                           {a.alt ? <span className="whitespace-nowrap text-xs font-semibold text-ink-3 tabular-nums">{t("tools.fees.or", { v: a.alt })}</span> : null}
                         </div>
                       </div>
+                      {/* the formula only: «справочно, не штраф» is said once, in the card subtitle */}
                       <p className={cx("m-0 text-sm text-ink-3 tabular-nums [overflow-wrap:anywhere]", !refOpen && "max-md:hidden")}>{feeFormula(e.formula)}</p>
-                      <p className={cx("m-0 text-sm text-ink-3", !refOpen && "max-md:hidden")}>{e.note}</p>
                     </li>
                   );
                 })}
@@ -199,9 +215,29 @@ export function BankFees({ dealId, bankRole, bankName, onData }: { dealId: strin
  * How the discrepancy fee is calculated. The amount itself stands in the summary strip at the top of the page, so the
  * card leads with the calculation row instead of repeating the big number.
  */
-function MainFee({ e, lang }: { e: BankFeeEstimate; lang: Lang }) {
+function MainFee({ e, lang, checked, dealId }: { e: BankFeeEstimate; lang: Lang; checked: boolean; dealId: string }) {
   const { t } = useI18n();
   const a = amounts(e, lang);
+  if (!checked) {
+    return (
+      <Card className="grid min-w-0 content-start gap-4">
+        <div className="grid min-w-0 gap-1">
+          <h3 className="h4 m-0">{t("tools.fees.howTitle")}</h3>
+          <span className="text-sm font-semibold text-ink-3">
+            {feeTitle(e, t)} · {feeMeta(e, t)}
+          </span>
+        </div>
+        <Link
+          href={`/deals/${encodeURIComponent(dealId)}?tab=check`}
+          className="flex min-h-12 items-center justify-between gap-3 rounded-field border-[1.5px] border-dashed border-ink/25 px-4 py-3 text-sm font-semibold text-ink-2 hover:border-ink hover:text-ink"
+        >
+          {t("tools.costs.sumNoRun")}
+          <Icon name="arrow-right" size={16} />
+        </Link>
+        <p className="m-0 text-sm text-ink-2">{e.note}</p>
+      </Card>
+    );
+  }
   return (
     <Card className="grid min-w-0 content-start gap-4">
       <div className="flex items-start justify-between gap-3">

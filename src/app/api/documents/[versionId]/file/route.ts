@@ -22,7 +22,10 @@ export const GET = handle(async (req, ctx: Ctx) => {
     "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",
   };
-  // generated HTML / text are shown in an iframe: no scripts, no network
-  if (d.doc.mimeType.startsWith("text/")) headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+  // Only Aniq's own document viewer may frame the file (next.config.ts leaves this route's CSP to us).
+  // Generated HTML / text are shown in our own iframe: no scripts, no network.
+  headers["Content-Security-Policy"] = d.doc.mimeType.startsWith("text/")
+    ? "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'self'"
+    : "frame-ancestors 'self'";
   return new Response(new Uint8Array(buf), { headers });
 });

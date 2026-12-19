@@ -177,9 +177,10 @@ export function CheckTab({
   return (
     <div className="grid gap-5">
       {!isLatest && (
-        <div className="notice items-center" role="status">
+        // the text keeps a real width: on a phone the button drops to its own line instead of squeezing the words
+        <div className="notice flex-wrap items-center" role="status">
           <Icon name="info" size={18} className="flex-none" />
-          <span className="flex-1">
+          <span className="min-w-0 flex-1 basis-[13rem]">
             {t("deal.check.viewingOld", { date: runDateTime(run.createdAt) })}
           </span>
           <Button size="s" onClick={() => setSelectedId(latestId)}>
@@ -193,7 +194,7 @@ export function CheckTab({
           role="status"
         >
           <Icon name="alert" size={20} className="flex-none" />
-          <span className="min-w-0 flex-1 font-semibold">
+          <span className="min-w-0 flex-1 basis-[13rem] font-semibold">
             {t("deal.check.stale")}
           </span>
           <Button size="s" icon="refresh" loading={checking} onClick={onCheck}>

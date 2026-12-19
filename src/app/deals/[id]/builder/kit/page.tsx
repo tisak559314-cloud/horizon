@@ -1,8 +1,9 @@
-import type { Metadata } from "next";
+import { pageMetadata } from "@/components/shell/meta";
 import { RequireAuth } from "@/components/shell/RequireAuth";
 import { KitPrint } from "@/components/tools/KitPrint";
 
-export const metadata: Metadata = { title: "Комплект документов" };
+// translated per the aniq_lang cookie
+export const generateMetadata = () => pageMetadata("meta.kit");
 
 export default async function KitPrintPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ ids?: string | string[] }> }) {
   const { id } = await params;

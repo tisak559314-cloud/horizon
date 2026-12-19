@@ -2,7 +2,7 @@
 /**
  * Web Push in the browser: service worker /sw.js + PushManager subscription posted to the backend.
  */
-import { api } from "@/lib/api-client";
+import { api, ApiClientError } from "@/lib/api-client";
 
 export type PushState = "unsupported" | "denied" | "default" | "granted";
 
@@ -45,9 +45,33 @@ export async function enablePush(): Promise<void> {
   if (permission !== "granted") throw new Error("denied");
   const { key } = await api<{ key: string | null }>("/api/push/public-key");
   if (!key) throw new Error("no_key");
-  let sub = await reg.pushManager.getSubscription();
-  if (!sub) {
-    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) });
+  const subscribe = () => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) });
+  let sub = (await reg.pushManager.getSubscription()) ?? (await subscribe());
+  try {
+    await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+  } catch (e) {
+    // shared browser: this endpoint is registered to another account → drop it and register a fresh one, once
+    if (!(e instanceof ApiClientError && e.code === "push_endpoint_taken")) throw e;
+    await sub.unsubscribe();
+    sub = await subscribe();
+    await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
   }
-  await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+}
+
+/**
+ * Forgets this browser's push subscription on the server and in the browser (call while the session still exists, e.g. right before logout),
+ * so the next account on a shared browser does not receive this account's reminders. Never throws.
+ */
+export async function forgetPushOnServer(): Promise<void> {
+  try {
+    if (!pushSupported()) return;
+    const reg = await navigator.serviceWorker.getRegistration("/");
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    if (!sub) return;
+    await api("/api/push/subscribe", { method: "DELETE", body: { endpoint: sub.endpoint } });
+    // and in the browser: the next account here starts with push off instead of «on» without a server row
+    await sub.unsubscribe();
+  } catch {
+    // best effort: logout must not fail because of push
+  }
 }

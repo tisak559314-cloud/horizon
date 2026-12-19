@@ -1,8 +1,12 @@
-import type { Metadata } from "next";
+import { pageMetadata } from "@/components/shell/meta";
 import { RulesCatalog } from "@/components/tools/RulesCatalog";
+import { parseRulesView } from "@/components/tools/rules-view";
 
-export const metadata: Metadata = { title: "Каталог проверок 01–18" };
+// translated per the aniq_lang cookie
+export const generateMetadata = () => pageMetadata("meta.rules");
 
-export default function RulesPage() {
-  return <RulesCatalog />;
+/** ?q=&g=&crit=1&sort=num — the catalog opens with the same view (Back and shared links keep the filters). */
+export default async function RulesPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const view = parseRulesView(await searchParams);
+  return <RulesCatalog initial={view} />;
 }

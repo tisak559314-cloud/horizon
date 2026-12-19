@@ -15,20 +15,29 @@ const MODES: Array<{ mode: DealMode; tone: string; sticker: "calendar" | "shield
  * Two big tiles: «Роадмап: только аккредитив → сроки» / «Сверка: аккредитив + документы → отчёт» (same names as the deal badges).
  * Link mode (`hrefFor`) for empty states, radio mode (`value` + `onSelect`) for the new-deal form.
  * `compact`: once a mode is chosen the tiles shrink to a two-option switch, so the upload step stays on the first screen.
+ * `disabled`: the deal already exists (its mode cannot change) — the switch stays visible but cannot be flipped.
  */
 export function ModeChoice({
-  value, onSelect, hrefFor, compact, className,
-}: { value?: DealMode | null; onSelect?: (m: DealMode) => void; hrefFor?: (m: DealMode) => string; compact?: boolean; className?: string }) {
+  value, onSelect, hrefFor, compact, disabled, className,
+}: { value?: DealMode | null; onSelect?: (m: DealMode) => void; hrefFor?: (m: DealMode) => string; compact?: boolean; disabled?: boolean; className?: string }) {
   const t = useT();
   const radio = !!onSelect;
 
   if (compact && radio) {
     return (
-      <div role="radiogroup" aria-label={t("new.step1")} className={cx("mode-switch", className)}>
+      <div role="radiogroup" aria-label={t("new.step1")} aria-disabled={disabled || undefined} className={cx("mode-switch", className)}>
         {MODES.map(({ mode, tone, sticker }) => {
           const selected = value === mode;
           return (
-            <button key={mode} type="button" role="radio" aria-checked={selected} className={cx("mode-opt", selected && tone)} onClick={() => onSelect?.(mode)}>
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              disabled={disabled}
+              className={cx("mode-opt", selected && tone)}
+              onClick={() => onSelect?.(mode)}
+            >
               <Sticker name={sticker} size={38} className="mode-opt-art" />
               <span className="grid min-w-0 gap-0.5 text-left">
                 <span className="mode-opt-title">{t(`choice.${mode}.title`)}</span>

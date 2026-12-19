@@ -7,7 +7,7 @@ import type { Finding, FindingRef, Lang } from "@/lib/types";
 import { SeverityDot, StatusPill } from "@/components/ui/StatusPill";
 import { Icon } from "@/components/ui/Icon";
 import { cx } from "@/components/ui/utils";
-import { formatValue, keepNumbers, uniqueRefs } from "./helpers";
+import { formatValue, keepNumbers, reasonText, uniqueRefs } from "./helpers";
 
 type T = (k: string, v?: Record<string, string | number>) => string;
 
@@ -75,6 +75,7 @@ export function FindingCard({
   ];
   const rt = ruleTitle(f.ruleCode, lang);
   const num = String(index + 1).padStart(2, "0");
+  const reason = reasonText(f.details?.reason, t);
 
   return (
     <article
@@ -158,9 +159,9 @@ export function FindingCard({
           </figure>
         ) : null}
 
-        {f.details?.reason && typeof f.details.reason === "string" ? (
+        {reason ? (
           <p className="m-0 text-sm text-ink-3">
-            {t("deal.check.reason")}: {keepNumbers(f.details.reason)}
+            {t("deal.check.reason")}: {keepNumbers(reason)}
           </p>
         ) : null}
 
@@ -283,8 +284,9 @@ export function RefsTable({
 
 /** Compact row for ok / not_applicable findings. */
 export function FindingRow({ finding: f }: { finding: Finding }) {
-  const { lang } = useI18n();
+  const { lang, t } = useI18n();
   const rt = ruleTitle(f.ruleCode, lang);
+  const reason = reasonText(f.details?.reason, t);
   return (
     <li className="grid gap-1 border-b border-line py-3 last:border-b-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -296,9 +298,7 @@ export function FindingRow({ finding: f }: { finding: Finding }) {
         {rt ? <span className="text-sm text-ink-3">· {rt}</span> : null}
       </div>
       <p className="m-0 text-sm text-ink-2">{keepNumbers(f.message)}</p>
-      {f.details?.reason && typeof f.details.reason === "string" ? (
-        <p className="m-0 text-xs text-ink-3">{f.details.reason}</p>
-      ) : null}
+      {reason ? <p className="m-0 text-xs text-ink-3">{reason}</p> : null}
     </li>
   );
 }

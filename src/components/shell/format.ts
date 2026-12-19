@@ -18,10 +18,22 @@ export function dayBucket(day: string, today: string = tashkentToday()): "today"
   return "older";
 }
 
+/** The oldest overdue open task of a deal (DealSummary.oldestOverdue, from the server) and how many are overdue. */
+export interface OverdueInfo {
+  overdueCount?: number;
+  oldestOverdue?: { title: string; date: string } | null;
+}
+
 /** What deadline ordering needs from a deal summary. */
-export interface DeadlineSortable {
+export interface DeadlineSortable extends Pick<OverdueInfo, "oldestOverdue"> {
   nextDeadline: { date: string; hard: boolean } | null;
   createdAt: string;
+}
+
+/** The date a deal is ranked by: its oldest overdue task if any (that work is already late), else its next deadline. */
+function leadDate(d: DeadlineSortable): { date: string; hard: boolean } | null {
+  if (d.oldestOverdue) return { date: d.oldestOverdue.date, hard: false };
+  return d.nextDeadline;
 }
 
 /**
@@ -30,8 +42,8 @@ export interface DeadlineSortable {
  */
 export function sortDealsByDeadline<T extends DeadlineSortable>(deals: T[]): T[] {
   return [...deals].sort((a, b) => {
-    const da = a.nextDeadline;
-    const db = b.nextDeadline;
+    const da = leadDate(a);
+    const db = leadDate(b);
     if (da && db) {
       if (da.date !== db.date) return da.date < db.date ? -1 : 1;
       if (da.hard !== db.hard) return da.hard ? -1 : 1;
@@ -41,6 +53,21 @@ export function sortDealsByDeadline<T extends DeadlineSortable>(deals: T[]): T[]
     if (db) return 1;
     return a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0;
   });
+}
+
+/**
+ * What a deal card shows about late work: the oldest overdue task and the count. Reads the server's
+ * oldestOverdue / overdueCount; a next deadline that is already past (the server's fallback when nothing is upcoming) counts too.
+ */
+export function overdueOf(d: OverdueInfo & { nextDeadline: { title: string; date: string } | null }, today: string = tashkentToday()): { title: string; date: string; count: number } | null {
+  if (d.oldestOverdue) return { title: d.oldestOverdue.title, date: d.oldestOverdue.date, count: Math.max(1, d.overdueCount ?? 1) };
+  if (d.nextDeadline && d.nextDeadline.date < today) return { title: d.nextDeadline.title, date: d.nextDeadline.date, count: Math.max(1, d.overdueCount ?? 1) };
+  return null;
+}
+
+/** `/deals?mode=check|roadmap` → the deal-list filter; anything else is «Все». */
+export function dealFilterFromQuery(v: string | null | undefined): "all" | "check" | "roadmap" {
+  return v === "check" || v === "roadmap" ? v : "all";
 }
 
 /**
@@ -64,24 +91,31 @@ export interface DeadlineNotice {
   ref: string | null;
   /** «Подготовьте: …» sentence, if any. */
   prep: string | null;
+  /**
+   * Per-deal overdue summary (kind 'overdue' without a task): how many tasks it covers, from «Просрочено: N · …».
+   * `task` and `date` are then the oldest of them. null for a reminder about one task.
+   */
+  count: number | null;
 }
 
 /**
  * Reads a deadline reminder written by the scheduler (ru / uz / en) into parts, so the row can lead with the task
  * instead of repeating «Осталось 10 дней» in the title and the body. Returns null when the text has another shape.
  */
-export function parseDeadlineNotice(n: { kind: string; title: string; body: string }): DeadlineNotice | null {
+export function parseDeadlineNotice(n: { kind: string; title: string; body: string; taskId?: string | null }): DeadlineNotice | null {
   if (n.kind !== "deadline" && n.kind !== "overdue") return null;
   const task = /«([^»]+)»|“([^”]+)”/.exec(n.body);
   const d = /\b(\d{2})\.(\d{2})\.(\d{4})\b/.exec(n.body);
   if (!task || !d) return null;
   const sep = n.title.indexOf(" · ");
   const prep = /(?:Подготовьте|Tayyorlang|Prepare):\s*([^]+?)\.?\s*$/.exec(n.body);
+  const many = n.kind === "overdue" && n.taskId === null ? /:\s*(\d+)\s·/.exec(n.title) : null;
   return {
     task: (task[1] ?? task[2]).trim(),
     date: `${d[3]}-${d[2]}-${d[1]}`,
     ref: sep >= 0 ? n.title.slice(sep + 3).trim() || null : null,
     prep: prep ? prep[1].trim() : null,
+    count: many ? Number(many[1]) : null,
   };
 }
 

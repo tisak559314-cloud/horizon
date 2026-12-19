@@ -1,6 +1,7 @@
 import type { RoadmapTask } from "@/lib/types";
 import { getDb } from "../db";
 import { newId, nowIso } from "../util";
+import { deleteNotificationsOfTask, releaseTaskReminders } from "./notifications";
 
 type TaskRow = {
   id: string;
@@ -84,15 +85,23 @@ export function insertTask(t: Omit<RoadmapTask, "id" | "createdAt">): RoadmapTas
 export function updateTask(id: string, patch: Partial<Omit<RoadmapTask, "id" | "dealId" | "createdAt">>): RoadmapTask {
   const cur = getTask(id)!;
   const n = { ...cur, ...patch };
-  getDb()
-    .prepare(
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare(
       `UPDATE tasks SET kind = ?, title = ?, description = ?, due_date = ?, hard = ?, status = ?, responsible = ?, doc_type = ?, source = ?,
         date_basis = ?, ord = ?, completed_at = ? WHERE id = ?`,
-    )
-    .run(n.kind, n.title, n.description, n.dueDate, n.hard ? 1 : 0, n.status, n.responsible, n.docType, n.source, n.dateBasis, n.order, n.completedAt, id);
+    ).run(n.kind, n.title, n.description, n.dueDate, n.hard ? 1 : 0, n.status, n.responsible, n.docType, n.source, n.dateBasis, n.order, n.completedAt, id);
+    // a moved date (user edit, or an amendment / new LC rebuilding the plan): reminders start over for the new date
+    if ((n.dueDate ?? null) !== (cur.dueDate ?? null)) releaseTaskReminders(id);
+  })();
   return getTask(id)!;
 }
 
+/** Deletes the task with its reminders in one transaction. */
 export function deleteTask(id: string): void {
-  getDb().prepare("DELETE FROM tasks WHERE id = ?").run(id);
+  const db = getDb();
+  db.transaction(() => {
+    deleteNotificationsOfTask(id);
+    db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+  })();
 }

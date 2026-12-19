@@ -1,6 +1,5 @@
 "use client";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { useT } from "@/lib/i18n";
 import { Icon } from "@/components/ui/Icon";
@@ -10,7 +9,6 @@ import { useAuth } from "./AuthProvider";
 /** Avatar button → menu with org, «Настройки», «Выйти». */
 export function UserMenu() {
   const t = useT();
-  const router = useRouter();
   const { user, org, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -67,8 +65,8 @@ export function UserMenu() {
             className="dropdown-item"
             onClick={async () => {
               setOpen(false);
+              // logout() itself goes to «/»
               await logout();
-              router.push("/");
             }}
           >
             <Icon name="logout" size={18} />

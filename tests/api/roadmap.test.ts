@@ -71,6 +71,23 @@ describe("roadmap + reminders", () => {
     expect(g.json.tasks.some((t: { id: string }) => t.id === u.json.task.id)).toBe(true);
   });
 
+  it("a planned shipment date is not a shipment: «Отгрузка» stays open and deadlines say «planned» (CF-3)", async () => {
+    const planned = addDays(today(), 5);
+    const p = await c.call(deal.PATCH, "PATCH", `/api/deals/${dealId}`, { params: { id: dealId }, body: { plannedShipmentDate: planned } });
+    expect(p.status).toBe(200);
+    const g = await c.call(roadmap.POST, "POST", `/api/deals/${dealId}/roadmap`, { params: { id: dealId } });
+    expect(g.status).toBe(200);
+    const ship = g.json.tasks.find((t: { kind: string }) => t.kind === "shipment");
+    expect(ship?.status).not.toBe("done");
+    expect(ship?.dateBasis ?? "").not.toMatch(/отгружено/);
+    const d: DealDetail = (await c.call(deal.GET, "GET", `/api/deals/${dealId}`, { params: { id: dealId } })).json;
+    expect(d.deadlines?.shipmentDate).toBe(planned);
+    expect(d.deadlines?.shipmentSource).toBe("planned");
+    await c.call(deal.PATCH, "PATCH", `/api/deals/${dealId}`, { params: { id: dealId }, body: { plannedShipmentDate: null } });
+    const back: DealDetail = (await c.call(deal.GET, "GET", `/api/deals/${dealId}`, { params: { id: dealId } })).json;
+    expect(back.deadlines?.shipmentSource).toBe("latest");
+  });
+
   it("calendar.ics has events and VALARMs", async () => {
     const r = await c.call(ics.GET, "GET", `/api/deals/${dealId}/calendar.ics`, { params: { id: dealId } });
     expect(r.text).toContain("BEGIN:VCALENDAR");

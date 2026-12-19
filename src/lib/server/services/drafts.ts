@@ -1,13 +1,13 @@
 import { buildDraft, draftToFacts } from "@/lib/ai";
 import { runChecks, type DocInput } from "@/lib/engine";
-import type { Deal, DocumentVersion, DraftDocType, DraftDocument, DraftInput, Fact, LcTerms, User } from "@/lib/types";
+import type { Deal, DocType, DocumentVersion, DraftDocType, DraftDocument, DraftInput, Fact, LcTerms, User } from "@/lib/types";
 import { HttpError } from "../http";
 import { getDocInternal, insertDoc, insertFacts, updateDoc } from "../repos/documents";
 import { getDraft, insertDraft, setDraftAttached } from "../repos/drafts";
 import { storeFile } from "../storage";
-import { newId, nowIso } from "../util";
+import { newId, normLabel, nowIso } from "../util";
 import { buildCheckInput } from "./checks";
-import { inputsChanged, lcState } from "./context";
+import { currentShippingDocs, inputsChanged, lcState } from "./context";
 import { assignVersion } from "./documents";
 import { regenerateRoadmap } from "./roadmap";
 
@@ -17,7 +17,19 @@ function requireTerms(dealId: string): LcTerms {
   return terms;
 }
 
-/** Engine pre-check: current documents with the draft substituted for documents of its type. */
+/**
+ * Which current document a draft replaces (AI-1). Used by BOTH the pre-check and attach, over the same list
+ * (current shipping documents in the same order), so the warnings describe the deal exactly as it will be after attach:
+ * the document of that type with the same number, else the first current document of that type, else none (a new one).
+ */
+export function pickReplaced<T extends { docType: DocType; label: string; documentKey: string }>(docs: T[], docType: DocType, label: string): T | null {
+  const same = docs.filter((d) => d.docType === docType);
+  if (!same.length) return null;
+  const key = normLabel(label);
+  return (key ? same.find((d) => normLabel(d.label) === key) : undefined) ?? same[0];
+}
+
+/** Engine pre-check: current documents with the draft substituted for the document it replaces (pickReplaced). */
 function draftWarnings(deal: Deal, draft: Omit<DraftDocument, "id" | "dealId" | "createdAt" | "attachedDocumentVersionId" | "warnings">, terms: LcTerms): string[] {
   try {
     const conv = draftToFacts(draft, terms);
@@ -32,7 +44,7 @@ function draftWarnings(deal: Deal, draft: Omit<DraftDocument, "id" | "dealId" | 
       confirmedAt: null,
       note: null,
     }));
-    const replaced = input.documents.find((d) => d.docType === conv.docType);
+    const replaced = pickReplaced(input.documents, conv.docType, conv.label);
     const draftDoc: DocInput = {
       versionId: draftVersionId,
       docType: conv.docType,
@@ -41,7 +53,7 @@ function draftWarnings(deal: Deal, draft: Omit<DraftDocument, "id" | "dealId" | 
       documentKey: replaced?.documentKey ?? draftVersionId,
       facts,
     };
-    input.documents = [...input.documents.filter((d) => d.docType !== conv.docType), draftDoc];
+    input.documents = [...input.documents.filter((d) => d !== replaced), draftDoc];
     const result = runChecks(input);
     const msgs = result.findings
       .filter((f) => (f.status === "discrepancy" || f.status === "needs_review") && (f.affectedDocumentVersionIds.includes(draftVersionId) || f.refs.some((r) => r.documentVersionId === draftVersionId)))
@@ -135,7 +147,9 @@ export async function attachDraft(user: User, deal: Deal, draftId: string): Prom
     doc.id,
     conv.facts.map((f) => ({ ...f, source: "generated" as const, confirmedBy: f.status === "confirmed" ? user.id : null, confirmedAt: f.status === "confirmed" ? now : null })),
   );
-  assignVersion(doc.id, conv.docType, conv.label, null);
+  // same choice as the pre-check: the draft becomes the next version of that document and supersedes it
+  const replaced = pickReplaced(currentShippingDocs(deal.id).filter((d) => d.id !== doc.id), conv.docType, conv.label);
+  assignVersion(doc.id, conv.docType, conv.label, replaced?.documentKey ?? null);
   const ready = updateDoc(doc.id, { status: "ready" });
   setDraftAttached(draft.id, doc.id);
   inputsChanged(deal.id);

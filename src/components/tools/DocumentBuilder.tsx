@@ -32,6 +32,8 @@ import {
   emptyForm,
   formFromInput,
   kitInputs,
+  lcInvoiceNumber,
+  sectionHasError,
   toDraftInput,
   type BuilderForm,
   type BuilderStart,
@@ -178,6 +180,8 @@ function BuilderSkeleton({ label }: { label: string }) {
 }
 
 /** The builder for a loaded deal with an LC. `initialType` opens step 2 directly; `initialKit` opens the whole-set form. */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
 export function Builder({
   detail,
   terms,
@@ -193,7 +197,7 @@ export function Builder({
   initialType?: DraftDocType;
   initialKit?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { success, error: toastError } = useToast();
   const dealHref = `/deals/${encodeURIComponent(dealId)}`;
   const seq = useRef(1);
@@ -202,8 +206,13 @@ export function Builder({
   const [step, setStep] = useState<Step>(initialType ? "form" : initialKit ? "kit" : "choose");
   const [type, setType] = useState<DraftDocType | null>(initialType ?? null);
   const [form, setForm] = useState<BuilderForm>(() => emptyForm(() => 0));
-  const [errors, setErrors] = useState<FormErrors>({});
+  /**
+   * Set by the first «Собрать» that found problems. From then on the errors follow the form as it is edited: a fixed
+   * field turns back to normal at once, a new mistake shows at once (no stale red until the next submit).
+   */
+  const [validated, setValidated] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** Server / network error of the last request (field problems are shown from `errors`). */
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [draft, setDraft] = useState<DraftDocument | null>(null);
   const [local, setLocal] = useState<Record<string, DraftDocument>>({});
@@ -213,6 +222,14 @@ export function Builder({
   const [kitAttaching, setKitAttaching] = useState(false);
   /** the open preview came from «Собрать весь комплект» → offer the way back to the set */
   const [fromKit, setFromKit] = useState(false);
+
+  const errors: FormErrors = useMemo(() => {
+    if (!validated) return {};
+    if (step === "kit") return kitInputs(form).errors;
+    return type && step === "form" ? toDraftInput(type, form).errors : {};
+  }, [validated, step, type, form]);
+  const hasErrors = Object.keys(errors).length > 0;
+  const barError = hasErrors ? t("tools.b.fixErrors") : submitError;
 
   const drafts = useMemo(() => {
     const byId = new Map<string, DraftDocument>();
@@ -231,7 +248,7 @@ export function Builder({
   const choose = (dt: DraftDocType) => {
     setType(dt);
     setForm(emptyForm(newId));
-    setErrors({});
+    setValidated(false);
     setSubmitError(null);
     setStep("form");
     scrollTop();
@@ -248,8 +265,8 @@ export function Builder({
   const editDraft = () => {
     if (!draft) return;
     setType(draft.docType);
-    setForm(formFromInput(draft.input, newId));
-    setErrors({});
+    setForm(formFromInput(draft.input, newId, lang));
+    setValidated(false);
     setSubmitError(null);
     setStep("form");
     scrollTop();
@@ -260,9 +277,9 @@ export function Builder({
   const submit = async () => {
     if (!type) return;
     const { input, errors: errs } = toDraftInput(type, form);
-    setErrors(errs);
     if (Object.keys(errs).length) {
-      setSubmitError(t("tools.b.fixErrors"));
+      setValidated(true);
+      setSubmitError(null);
       focusFirstError();
       return;
     }
@@ -303,7 +320,7 @@ export function Builder({
   /* ───────── whole set ───────── */
 
   const openKit = () => {
-    setErrors({});
+    setValidated(false);
     setSubmitError(null);
     setStep("kit");
     scrollTop();
@@ -323,9 +340,9 @@ export function Builder({
 
   const submitKit = async () => {
     const { inputs, errors: errs } = kitInputs(form);
-    setErrors(errs);
     if (Object.keys(errs).length) {
-      setSubmitError(t("tools.b.fixErrors"));
+      setValidated(true);
+      setSubmitError(null);
       focusFirstError();
       return;
     }
@@ -387,7 +404,7 @@ export function Builder({
               onBack={() => setStep("choose")}
             />
             <FormSections sections={SECTIONS[type]} type={type} form={form} setForm={setForm} errors={errors} terms={terms} detail={detail} drafts={drafts} newId={newId} unit={unit} cur={cur} />
-            <SubmitBar error={submitError}>
+            <SubmitBar error={barError}>
               <Button variant="dark" size="l" icon="sparkle" loading={busy} onClick={() => void submit()} className="max-sm:w-full">
                 {t("tools.b.build")}
               </Button>
@@ -421,7 +438,7 @@ export function Builder({
               onBack={() => setStep("choose")}
             />
             <FormSections sections={KIT_SECTIONS} type="INVOICE" form={form} setForm={setForm} errors={errors} terms={terms} detail={detail} drafts={drafts} newId={newId} unit={unit} cur={cur} />
-            <SubmitBar error={submitError}>
+            <SubmitBar error={barError}>
               <Button variant="dark" size="l" icon="sparkle" onClick={() => void submitKit()} className="max-sm:w-full">
                 {t("tools.kit.build")}
               </Button>
@@ -462,7 +479,12 @@ export function Builder({
                 <div className="grid min-w-0 gap-1">
                   <span className="h4 break-words">
                     {t(`tools.b.type.${draft.docType}`)}
-                    {draft.number ? <span className="text-ink-3"> · {draft.number}</span> : null}
+                    {draft.number ? (
+                      <>
+                        {" "}
+                        <span className="whitespace-nowrap text-ink-3">· {draft.number}</span>
+                      </>
+                    ) : null}
                   </span>
                   <span className="flex flex-wrap gap-1.5">
                     {draft.attachedDocumentVersionId ? <Badge tone="ok">{t("tools.b.inDeal")}</Badge> : <Badge>{t("tools.b.draft")}</Badge>}
@@ -738,15 +760,28 @@ function FormSections({
   // quantity by packing rows — offered as a chip in the whole-set form, never filled in silently
   const packQty = kitMode && sec.has("packages") && totals.complete > 0 && totals.incomplete === 0 ? totals.quantity : null;
   const n = (x: FormSection) => sections.indexOf(x) + 1;
+  /** «done» (lime check) only when the block has an answer and none of its fields is red. */
+  const ok = (x: FormSection, answered: boolean) => answered && !sectionHasError(x, errors);
+  // the invoice number the LC quotes (e.g. the certificate must indicate it) — a «Как в LC» chip, never pre-filled
+  const lcInvoice = lcInvoiceNumber(terms);
+  const invoiceChip = (value: string, onPick: () => void) =>
+    lcInvoice ? (
+      <Chip selected={value.trim().toUpperCase() === lcInvoice} onClick={onPick}>
+        {t("tools.b.asInLc", { v: lcInvoice })}
+      </Chip>
+    ) : null;
 
   return (
     <div className="grid min-w-0 gap-8">
       {sec.has("ids") ? (
-        <Section n={n("ids")} done={!!(form.docNumber.trim() || form.docDate)} title={t("tools.b.s.ids")}>
+        <Section n={n("ids")} done={ok("ids", !!(form.docNumber.trim() || ISO_DATE.test(form.docDate)))} title={t("tools.b.s.ids")}>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t(type === "COVER_LETTER" ? "tools.b.letterNumber" : "tools.b.docNumber")} aside={t("common.optional")}>
-              <Input autoComplete="off" placeholder={t(`tools.b.numberPh.${type}`)} value={form.docNumber} onChange={(e) => set("docNumber", e.target.value)} />
-            </Field>
+            <div className="grid content-start gap-2">
+              <Field label={t(type === "COVER_LETTER" ? "tools.b.letterNumber" : "tools.b.docNumber")} aside={t("common.optional")}>
+                <Input autoComplete="off" placeholder={t(`tools.b.numberPh.${type}`)} value={form.docNumber} onChange={(e) => set("docNumber", e.target.value)} />
+              </Field>
+              {type === "INVOICE" && lcInvoice ? <ChipGroup label={t("tools.b.docNumber")}>{invoiceChip(form.docNumber, () => set("docNumber", lcInvoice))}</ChipGroup> : null}
+            </div>
             <div className="grid content-start gap-2">
               <Field label={t("tools.b.docDate")} aside={t("common.optional")} error={err("docDate")}>
                 <DateInput placeholder={t("tools.b.datePh")} pickLabel={t("tools.b.datePick")} value={form.docDate} onChange={(v) => set("docDate", v)} />
@@ -762,15 +797,16 @@ function FormSections({
       ) : null}
 
       {sec.has("kitIds") ? (
-        <Section n={n("kitIds")} done={!!(form.invoiceNumber.trim() || form.docDate)} title={t("tools.b.s.ids")}>
+        <Section n={n("kitIds")} done={ok("kitIds", !!(form.invoiceNumber.trim() || ISO_DATE.test(form.docDate)))} title={t("tools.b.s.ids")}>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid content-start gap-2">
               <Field label={t("tools.kit.invoiceNo")} aside={t("common.optional")} hint={t("tools.kit.invoiceNoHint")}>
                 <Input autoComplete="off" placeholder={t("tools.b.numberPh.INVOICE")} value={form.invoiceNumber} onChange={(e) => set("invoiceNumber", e.target.value)} />
               </Field>
-              {invoiceRefs.length ? (
+              {invoiceRefs.length || lcInvoice ? (
                 <ChipGroup label={t("tools.kit.invoiceNo")}>
-                  {invoiceRefs.map((r) => (
+                  {invoiceChip(form.invoiceNumber, () => set("invoiceNumber", lcInvoice ?? ""))}
+                  {invoiceRefs.filter((r) => r.toUpperCase() !== lcInvoice).map((r) => (
                     <Chip key={r} selected={form.invoiceNumber === r} onClick={() => set("invoiceNumber", r)}>
                       {r}
                     </Chip>
@@ -793,14 +829,15 @@ function FormSections({
       ) : null}
 
       {sec.has("invoiceRef") ? (
-        <Section n={n("invoiceRef")} done={!!form.invoiceNumber.trim()} title={t("tools.b.s.invoiceRef")}>
+        <Section n={n("invoiceRef")} done={ok("invoiceRef", !!form.invoiceNumber.trim())} title={t("tools.b.s.invoiceRef")}>
           <div className="grid content-start gap-2">
             <Field label={t("tools.b.invoiceNumber")} hint={t("tools.b.invoiceNumberHint")}>
               <Input autoComplete="off" placeholder={t("tools.b.invoiceNumberPh")} value={form.invoiceNumber} onChange={(e) => set("invoiceNumber", e.target.value)} />
             </Field>
-            {invoiceRefs.length ? (
+            {invoiceRefs.length || lcInvoice ? (
               <ChipGroup label={t("tools.b.invoiceNumber")}>
-                {invoiceRefs.map((r) => (
+                {invoiceChip(form.invoiceNumber, () => set("invoiceNumber", lcInvoice ?? ""))}
+                {invoiceRefs.filter((r) => r.toUpperCase() !== lcInvoice).map((r) => (
                   <Chip key={r} selected={form.invoiceNumber === r} onClick={() => set("invoiceNumber", r)}>
                     {r}
                   </Chip>
@@ -812,7 +849,7 @@ function FormSections({
       ) : null}
 
       {sec.has("qtyPrice") ? (
-        <Section n={n("qtyPrice")} done={amount !== null} title={t("tools.b.s.qtyPrice")} hint={type === "COVER_LETTER" && !kitMode ? t("tools.b.qtyPriceHintLetter") : undefined}>
+        <Section n={n("qtyPrice")} done={ok("qtyPrice", amount !== null && q !== null && q > 0 && p !== null && p > 0)} title={t("tools.b.s.qtyPrice")} hint={type === "COVER_LETTER" && !kitMode ? t("tools.b.qtyPriceHintLetter") : undefined}>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid content-start gap-2">
               <Field label={t("tools.b.quantity")} aside={type === "INVOICE" || kitMode ? undefined : t("common.optional")} error={err("quantity")}>
@@ -882,7 +919,7 @@ function FormSections({
       ) : null}
 
       {sec.has("packages") ? (
-        <Section n={n("packages")} done={totals.complete > 0 && totals.incomplete === 0} title={t("tools.b.s.packages")} hint={t("tools.b.packagesHint")}>
+        <Section n={n("packages")} done={ok("packages", totals.complete > 0 && totals.incomplete === 0)} title={t("tools.b.s.packages")} hint={t("tools.b.packagesHint")}>
           <PackagesEditor
             rows={form.packages}
             onChange={(rows) => set("packages", rows)}
@@ -907,7 +944,7 @@ function FormSections({
       ) : null}
 
       {sec.has("weights") ? (
-        <Section n={n("weights")} done={w.net !== null || w.gross !== null} title={t("tools.b.s.weights")} hint={totals.net !== null || totals.gross !== null ? t("tools.b.weightsFromRows") : undefined}>
+        <Section n={n("weights")} done={ok("weights", w.net !== null || w.gross !== null)} title={t("tools.b.s.weights")} hint={totals.net !== null || totals.gross !== null ? t("tools.b.weightsFromRows") : undefined}>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={t("tools.b.net")} aside={need?.net ? undefined : t("common.optional")} error={err("netWeightKg")} hint={totals.net !== null ? t("tools.b.byRows", { v: num(totals.net, lang) }) : undefined}>
               <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.b.netPh")} suffix={t("tools.unit.kg")} value={form.netWeightKg} onChange={(e) => set("netWeightKg", e.target.value)} />
@@ -926,7 +963,7 @@ function FormSections({
       ) : null}
 
       {sec.has("transport") ? (
-        <Section n={n("transport")} done={!!(form.shipmentDate || form.vehicleNumber.trim() || form.carrierName.trim())} title={t("tools.b.s.transport")}>
+        <Section n={n("transport")} done={ok("transport", !!(ISO_DATE.test(form.shipmentDate) || form.vehicleNumber.trim() || form.carrierName.trim()))} title={t("tools.b.s.transport")}>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={t("tools.b.shipmentDate")} aside={t("common.optional")} error={err("shipmentDate")} hint={lsd ? t("tools.b.shipmentHint", { d: fmtIsoDate(lsd) }) : undefined}>
               <DateInput placeholder={t("tools.b.datePh")} pickLabel={t("tools.b.datePick")} value={form.shipmentDate} onChange={(v) => set("shipmentDate", v)} />
@@ -1291,10 +1328,15 @@ function DraftList({ drafts, warnCount, onOpen, dealHref }: { drafts: DraftDocum
           {opts.older ? null : (
             <span className="truncate font-semibold">
               {t(`tools.b.type.${d.docType}`)}
-              {d.number ? <span className="text-ink-3"> · {d.number}</span> : null}
+              {d.number ? (
+                <>
+                  {" "}
+                  <span className="whitespace-nowrap text-ink-3">· {d.number}</span>
+                </>
+              ) : null}
             </span>
           )}
-          {opts.older && d.number ? <span className="font-semibold">{d.number}</span> : null}
+          {opts.older && d.number ? <span className="whitespace-nowrap font-semibold">{d.number}</span> : null}
         </span>
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3 tabular-nums">
           <span className="whitespace-nowrap">{when(d)}</span>
@@ -1522,7 +1564,12 @@ function KitRun({
                 <div className="grid min-w-0 flex-1 gap-1">
                   <span className="font-semibold leading-snug">
                     {t(`tools.b.short.${x.type}`)}
-                    {d?.number ? <span className="text-ink-3 tabular-nums"> · {d.number}</span> : null}
+                    {d?.number ? (
+                      <>
+                        {" "}
+                        <span className="whitespace-nowrap text-ink-3 tabular-nums">· {d.number}</span>
+                      </>
+                    ) : null}
                   </span>
                   <span className="flex min-h-6 flex-wrap items-center gap-1.5 text-sm">
                     {x.state === "wait" ? <span className="text-ink-3">{t("tools.kit.st.wait")}</span> : null}

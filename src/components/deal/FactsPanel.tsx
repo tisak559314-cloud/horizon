@@ -64,8 +64,12 @@ export function FactsPanel({
     (f) => f.status === "unreadable" || f.status === "missing",
   ).length;
   const unconfirmed = facts.filter((f) => f.status === "extracted").length;
-  // fields an open finding of the latest check points at — «all confirmed» must not sit above red rows
-  const flagged = flags ? facts.filter((f) => flags.has(factFlagKey(f.field, f.itemKey))).length : 0;
+  // open findings of the latest check that point at this document — counted as findings, not as fields: two red
+  // rows of the same «Замечание 01» are one discrepancy, as on the «Сверка» tab and in the report
+  const flaggedFindings = flags
+    ? [...new Set(facts.map((f) => flags.get(factFlagKey(f.field, f.itemKey))?.n).filter((n): n is string => !!n))].sort()
+    : [];
+  const allConfirmed = problems === 0 && unconfirmed === 0 && facts.length > 0;
 
   const confirm = async (f: Fact) => {
     setBusy(f.id);
@@ -109,15 +113,15 @@ export function FactsPanel({
             {t("deal.facts.unconfirmed", { n: unconfirmed })}
           </span>
         )}
-        {flagged > 0 ? (
+        {/* the reading and the check are two different things: green for what was confirmed, red only for the findings */}
+        {allConfirmed ? <span className="pill pill-ok">{t("deal.facts.allConfirmed")}</span> : null}
+        {flaggedFindings.length > 0 ? (
           <span className="pill pill-bad">
             <span className="dot" aria-hidden="true" />
-            {problems === 0 && unconfirmed === 0
-              ? t("deal.facts.confirmedFlagged", { n: flagged })
-              : t("deal.facts.flagged", { n: flagged })}
+            {flaggedFindings.length === 1
+              ? t("deal.facts.flag", { n: flaggedFindings[0] })
+              : t("deal.facts.findingsN", { n: flaggedFindings.length })}
           </span>
-        ) : problems === 0 && unconfirmed === 0 && facts.length > 0 ? (
-          <span className="pill pill-ok">{t("deal.facts.allConfirmed")}</span>
         ) : null}
       </div>
 

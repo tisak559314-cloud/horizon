@@ -194,6 +194,7 @@ export async function processDocument(docId: string): Promise<void> {
     const r = await extractAmendment(file, base, lang);
     if (!getDocInternal(docId)) return;
     extractor = r.extractor;
+    warnings = r.warnings ?? [];
     const number = r.number ?? nextAmendmentNumber(deal.id);
     insertAmendment({
       dealId: deal.id,

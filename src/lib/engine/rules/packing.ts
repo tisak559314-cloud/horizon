@@ -2,7 +2,7 @@
 import Decimal from "decimal.js";
 import type { Finding, FindingRef } from "../../types";
 import {
-  type Ctx, type Sub, allRefs, docLabel, docsOf, factRef, fieldReview, findFact, itemKeys, joinTexts, lcRef, mk, readKg, readNum, worst,
+  type Ctx, type Sub, allRefs, docLabel, docsOf, factRef, fieldReview, findFact, hasFact, itemKeys, joinTexts, lcRef, mk, readKg, readNum, worst,
 } from "../context";
 import { fmtNum, fmtSigned, pick, T } from "../messages";
 
@@ -160,8 +160,8 @@ export function rule11(ctx: Ctx): Finding[] {
   const out: Finding[] = [];
   for (const d of ctx.docs) {
     const pairs: Array<{ itemKey: string | null }> = [];
-    if (findFact(d, "net_weight")) pairs.push({ itemKey: null });
-    for (const k of itemKeys(d)) if (findFact(d, "item.net_weight", k)) pairs.push({ itemKey: k });
+    if (hasFact(d, "net_weight")) pairs.push({ itemKey: null });
+    for (const k of itemKeys(d)) if (hasFact(d, "item.net_weight", k)) pairs.push({ itemKey: k });
     if (!pairs.length) continue;
     const scope = `${d.docType}:${d.documentKey}`;
     const subs: Sub[] = [];
@@ -260,7 +260,7 @@ export function rule12(ctx: Ctx): Finding[] {
     const subs: Sub[] = [];
     let failed: Finding | null = null;
     // packages
-    if (findFact(d, "total_packages") && findFact(base!, "total_packages")) {
+    if (hasFact(d, "total_packages") && hasFact(base!, "total_packages")) {
       const a = readNum(base!, "total_packages");
       const b = readNum(d, "total_packages");
       if (!a.ok) failed = fieldReview(ctx, "12", scope, base!, a, "total_packages", { responsible: "warehouse" });
@@ -279,7 +279,7 @@ export function rule12(ctx: Ctx): Finding[] {
         });
       }
     }
-    if (!failed && findFact(d, "gross_weight") && findFact(base!, "gross_weight")) {
+    if (!failed && hasFact(d, "gross_weight") && hasFact(base!, "gross_weight")) {
       const a = readKg(base!, "gross_weight");
       const b = readKg(d, "gross_weight");
       if (!a.ok) failed = fieldReview(ctx, "12", scope, base!, a, "gross_weight", { responsible: "warehouse" });

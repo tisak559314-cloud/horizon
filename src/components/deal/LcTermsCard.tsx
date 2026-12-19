@@ -50,17 +50,38 @@ export function placeCase(s: string): string {
   return s.replace(/\p{L}+/gu, (w) => (w.length <= 3 ? w : w[0] + w.slice(1).toLowerCase()));
 }
 
+/**
+ * Display only: words with a hyphen («T-SHIRTS», «CMR-накладная») never break at the hyphen — each such word is
+ * kept whole; the line still wraps between words. Very long tokens (document numbers) may break as usual.
+ */
+export function keepHyphenWords(text: string): ReactNode {
+  const parts = text.split(/(\S*\p{L}-\p{L}\S*)/u);
+  if (parts.length === 1) return text;
+  return parts.map((p, i) =>
+    i % 2 === 1 && p.length <= 24 ? (
+      <span key={i} className="whitespace-nowrap">
+        {p}
+      </span>
+    ) : (
+      p
+    ),
+  );
+}
+
 export function LcTermsCard({
   dealId,
   lc,
   terms,
   amendments,
+  warning = null,
   onChanged,
 }: {
   dealId: string;
   lc: LcVersion;
   terms: LcTerms;
   amendments: LcAmendment[];
+  /** the LC document was read with a warning (e.g. the AI failed, the text layer was used) — said above the terms */
+  warning?: string | null;
   onChanged: () => void;
 }) {
   const { t, lang } = useI18n();
@@ -231,24 +252,25 @@ export function LcTermsCard({
   const byKey = new Map(rows.map((r) => [r.key, r]));
   const pick = (keys: string[]) =>
     keys.map((k) => byKey.get(k)).filter((r): r is Row => !!r);
-  // key figures: the number large, the unit / tolerance small next to it
-  const keyRows: Array<Row & { big: string | null; small: string }> = [
+  // key figures: the number large, the unit small right after it (the two never part), the tolerance after that
+  const keyRows: Array<Row & { big: string | null; unit: string; tol: string }> = [
     {
       ...byKey.get("amount")!,
       big: num(terms.amount),
-      small:
-        `${terms.currency ?? ""}${tolerance(terms.amountTolerancePct)}`.trim(),
+      unit: terms.currency ?? "",
+      tol: tolerance(terms.amountTolerancePct).trim(),
     },
     {
       ...byKey.get("quantity")!,
       big: num(terms.quantity),
-      small:
-        `${terms.quantityUnit ?? ""}${tolerance(terms.quantityTolerancePct)}`.trim(),
+      unit: terms.quantityUnit ?? "",
+      tol: tolerance(terms.quantityTolerancePct).trim(),
     },
     {
       ...byKey.get("unitPrice")!,
       big: num(terms.unitPrice, 2),
-      small: terms.currency ?? "",
+      unit: terms.currency ?? "",
+      tol: "",
     },
   ];
   const qual = {
@@ -345,6 +367,12 @@ export function LcTermsCard({
         </div>
       </div>
 
+      {warning ? (
+        <p className="m-0 mb-4 flex items-start gap-1.5 text-[0.85rem] font-semibold text-amber-ink">
+          <Icon name="alert" size={15} className="mt-0.5 flex-none" />
+          <span className="min-w-0">{warning}</span>
+        </p>
+      ) : null}
       {!lc.confirmed && (
         <div
           className="notice notice-warn mb-5 flex-wrap items-center"
@@ -372,19 +400,19 @@ export function LcTermsCard({
         </div>
       )}
 
-      {/* the three numbers the documents are checked against — in one row when the card is wide enough,
-          otherwise one per line (label left, number right) so the units never get cut */}
+      {/* the three numbers the documents are checked against — in one row only when each cell has room for a big
+          number with its unit (≥ 30rem of card), otherwise one per line: label left, number right */}
       <div className="@container">
-      <dl className="m-0 grid gap-px overflow-hidden rounded-card border border-line bg-line @min-[22rem]:grid-cols-3">
+      <dl className="m-0 grid gap-px overflow-hidden rounded-card border border-line bg-line @min-[30rem]:grid-cols-3">
         {keyRows.map((r) => {
           const src = sourceOf(r);
           return (
             <div
               key={r.key}
-              className="group/row grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 bg-bg-2 px-4 py-3 @min-[22rem]:grid-cols-1 @min-[22rem]:content-start @min-[22rem]:px-3.5 @min-[22rem]:py-3 @min-[30rem]:px-4 @min-[30rem]:py-3.5"
+              className="group/row grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 bg-bg-2 px-4 py-3 @min-[30rem]:grid-cols-1 @min-[30rem]:content-start @min-[30rem]:px-3.5 @min-[30rem]:py-3 @min-[38rem]:px-4 @min-[38rem]:py-3.5"
             >
-              <dt className="flex flex-wrap items-center gap-1.5 text-[0.8rem] font-semibold text-ink-3">
-                {r.label}
+              <dt className="flex items-center gap-1.5 text-[0.8rem] font-semibold text-ink-3">
+                <span className="min-w-0 @min-[30rem]:truncate">{r.label}</span>
                 {isAmended(r) ? (
                   <Badge tone="info">{t("deal.terms.amended")}</Badge>
                 ) : null}
@@ -392,21 +420,26 @@ export function LcTermsCard({
                   <SourceTip source={src} quiet />
                 </span>
               </dt>
-              <dd className="m-0 row-span-2 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 @min-[22rem]:row-span-1 @min-[22rem]:justify-start">
+              <dd className="m-0 row-span-2 flex flex-wrap items-baseline justify-end gap-x-2 gap-y-1 @min-[30rem]:row-span-1 @min-[30rem]:justify-start">
                 {r.big ? (
-                  <span className="min-w-0 text-right @min-[22rem]:text-left">
+                  <span className="min-w-0 text-right @min-[30rem]:text-left">
                     {qual[r.key] && qual[r.key] !== "exact" ? (
                       <span className="mr-1 text-[0.85rem] font-semibold text-ink-2">
                         {t(`deal.qualifier.${qual[r.key]}`)}
                       </span>
                     ) : null}
-                    <span className="num text-[1.25rem] whitespace-nowrap @min-[22rem]:text-[clamp(1rem,3.7cqi,1.4rem)]">
-                      {r.big}
-                    </span>
-                    {r.small ? (
-                      <span className="ml-1.5 inline-block text-[0.85rem] font-bold text-ink-2 @min-[22rem]:ml-1 @min-[22rem]:text-[0.8rem]">
-                        {r.small}
+                    <span className="whitespace-nowrap">
+                      <span className="num text-[1.25rem] @min-[30rem]:text-[clamp(1.05rem,3.4cqi,1.4rem)]">
+                        {r.big}
                       </span>
+                      {r.unit ? (
+                        <span className="ml-1.5 text-[0.85rem] font-bold text-ink-2 @min-[30rem]:ml-1 @min-[30rem]:text-[0.8rem]">
+                          {r.unit}
+                        </span>
+                      ) : null}
+                    </span>
+                    {r.tol ? (
+                      <span className="ml-1 inline-block text-[0.8rem] font-bold whitespace-nowrap text-ink-2">{r.tol}</span>
                     ) : null}
                   </span>
                 ) : (
@@ -435,7 +468,7 @@ export function LcTermsCard({
               return (
                 <div
                   key={r.key}
-                  className="group/row grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 border-b border-line py-2.5 last:border-b-0 @min-[24rem]:grid-cols-[minmax(0,8.5rem)_minmax(0,1fr)_auto] @min-[24rem]:items-baseline @min-[24rem]:gap-x-4 @min-[30rem]:grid-cols-[minmax(0,10.5rem)_minmax(0,1fr)_auto]"
+                  className="group/row grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 border-b border-line py-2.5 last:border-b-0 @min-[24rem]:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)_auto] @min-[24rem]:items-baseline @min-[24rem]:gap-x-3 @min-[30rem]:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_auto] @min-[30rem]:gap-x-4"
                 >
                   <dt className="col-span-2 flex flex-wrap items-baseline gap-2 text-[0.85rem] text-ink-3 @min-[24rem]:col-span-1 @min-[24rem]:text-[0.9rem]">
                     {r.label}
@@ -444,7 +477,7 @@ export function LcTermsCard({
                     ) : null}
                   </dt>
                   <dd className="m-0 min-w-0 font-semibold break-words tabular-nums">
-                    {r.value || (
+                    {(typeof r.value === "string" ? keepHyphenWords(r.value) : r.value) || (
                       <span className="font-normal text-ink-3">
                         {t("deal.terms.notStated")}
                       </span>
@@ -462,15 +495,16 @@ export function LcTermsCard({
 
       {terms.additionalConditions.length > 0 && (
         <details className="group mt-4 rounded-card border border-line">
-          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 font-display text-[0.85rem] font-bold [&::-webkit-details-marker]:hidden">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-4 py-2 font-display text-[0.85rem] leading-tight font-bold [&::-webkit-details-marker]:hidden">
             <Icon
               name="chevron-down"
               size={16}
               className="flex-none transition-transform group-open:rotate-180"
             />
-            {t("deal.terms.conditions", {
-              n: terms.additionalConditions.length,
-            })}
+            <span className="min-w-0 flex-1">{t("deal.terms.conditionsTitle")}</span>
+            <span className="grid h-6 min-w-6 flex-none place-items-center rounded-pill bg-bg-2 px-2 font-sans text-[0.75rem] font-bold tabular-nums">
+              {terms.additionalConditions.length}
+            </span>
           </summary>
           <ul className="m-0 grid gap-2 px-4 pt-1 pb-4 pl-10 text-sm text-ink-2">
             {terms.additionalConditions.map((c) => (

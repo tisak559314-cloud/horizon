@@ -155,7 +155,9 @@ describe("chat render", () => {
     const s = text(html);
     expect(s).toContain("ИИ-чат по сделке");
     expect(s).toContain("ИИ объясняет, решение принимает банк");
-    const order = ["Что ещё нужно подготовить?", "Успеваем ли подать документы?", "Объясни расхождения"].map((q) => html.indexOf(q));
+    // DRD-11: no check yet → no «Объясни расхождения»
+    expect(html).not.toContain("Объясни расхождения");
+    const order = ["Что ещё нужно подготовить?", "Успеваем ли подать документы?", "Что сделать на этой неделе?"].map((q) => html.indexOf(q));
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(html.slice(0, order[0])).toMatch(/class="chip[^"]*"[^>]*>[^<]*$/);

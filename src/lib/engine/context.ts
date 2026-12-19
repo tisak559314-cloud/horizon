@@ -66,6 +66,21 @@ export function findFact(doc: DocInput, field: FieldKey, itemKey: string | null 
   return doc.facts.find((f) => f.field === field && (itemKey == null ? f.itemKey == null : f.itemKey === itemKey)) ?? null;
 }
 
+/**
+ * The field is printed on the document (read, unreadable or confirmed). A fact with status "missing" only says the
+ * reader did not find it, so it must not make an optional check applicable (CF-1: CO net weight, CO LC reference,
+ * invoice discount line). Use findFact() when you need the fact itself (refs), hasFact() for "does this apply?".
+ */
+export function hasFact(doc: DocInput, field: FieldKey, itemKey: string | null = null): boolean {
+  const f = findFact(doc, field, itemKey);
+  return f != null && f.status !== "missing";
+}
+
+/** The read failed only because the field is not on the document (no row, or an explicit "missing" row). */
+export function notOnDocument(r: Read<unknown>): boolean {
+  return !r.ok && (r.reason === "absent" || (r.reason === "missing" && r.fact?.status === "missing"));
+}
+
 function base(doc: DocInput, field: FieldKey, itemKey: string | null): Read<never> | Fact {
   const f = findFact(doc, field, itemKey);
   if (!f) return { ok: false, reason: "absent", fact: null };

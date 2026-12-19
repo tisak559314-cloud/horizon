@@ -2,12 +2,13 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import bcrypt from "bcryptjs";
+import { isPlausibleIso } from "@/lib/engine/dates";
 import { dataDir, newId, nowIso } from "./util";
 
 export type Db = Database.Database;
 
 /** Ordered schema migrations. Never edit a shipped entry — append a new one. */
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   /* 1 — initial schema */ `
   CREATE TABLE orgs (
     id TEXT PRIMARY KEY,
@@ -219,6 +220,42 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX audit_org ON audit_log(org_id, at);
   `,
+  /* 2 — notifications follow their deal / task (ON DELETE CASCADE); orphans of already deleted deals and tasks are
+         dropped. reminder_marks remembers tasks already covered by a per-deal summary reminder. */ `
+  CREATE TABLE notifications_v2 (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    deal_id TEXT REFERENCES deals(id) ON DELETE CASCADE,
+    task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    days_left INTEGER,
+    severity TEXT NOT NULL,
+    read INTEGER NOT NULL DEFAULT 0,
+    dedupe_key TEXT,
+    url TEXT,
+    created_at TEXT NOT NULL
+  );
+  INSERT INTO notifications_v2 (rowid, id, user_id, deal_id, task_id, kind, title, body, days_left, severity, read, dedupe_key, url, created_at)
+    SELECT rowid, id, user_id, deal_id, task_id, kind, title, body, days_left, severity, read, dedupe_key, url, created_at
+    FROM notifications
+    WHERE (deal_id IS NULL OR deal_id IN (SELECT id FROM deals))
+      AND (task_id IS NULL OR task_id IN (SELECT id FROM tasks));
+  DROP TABLE notifications;
+  ALTER TABLE notifications_v2 RENAME TO notifications;
+  CREATE UNIQUE INDEX notif_dedupe ON notifications(user_id, dedupe_key) WHERE dedupe_key IS NOT NULL;
+  CREATE INDEX notif_user ON notifications(user_id, created_at);
+  CREATE INDEX notif_deal ON notifications(deal_id);
+  CREATE INDEX notif_task ON notifications(task_id);
+  CREATE TABLE reminder_marks (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+  );
+  `,
 ];
 
 export const DEMO_EMAIL = "demo@aniq.uz";
@@ -231,13 +268,49 @@ declare global {
   var __aniqDb: Db | undefined;
 }
 
-function migrate(db: Db): void {
+export function migrate(db: Db): void {
   const current = db.pragma("user_version", { simple: true }) as number;
   for (let v = current; v < MIGRATIONS.length; v++) {
     db.transaction(() => {
       db.exec(MIGRATIONS[v]);
       db.pragma(`user_version = ${v + 1}`);
     })();
+  }
+}
+
+/**
+ * Idempotent clean-up run on every start (cheap: a few small scans).
+ * - Notifications whose deal or task no longer exists (rows written before migration 2 or with foreign_keys off).
+ * - Impossible stored dates ("2026-02-31", "9999-99-99"…, accepted by the API before DateZ checked the calendar):
+ *   they are cleared to NULL, so the task shows "no date" instead of breaking lists, reminders and calendar export.
+ */
+export function repairData(db: Db): void {
+  try {
+    const orphans = db
+      .prepare(
+        `DELETE FROM notifications
+         WHERE (deal_id IS NOT NULL AND deal_id NOT IN (SELECT id FROM deals))
+            OR (task_id IS NOT NULL AND task_id NOT IN (SELECT id FROM tasks))`,
+      )
+      .run().changes;
+    let dates = 0;
+    const fix = (table: string, col: string) => {
+      const rows = db.prepare(`SELECT id, ${col} AS v FROM ${table} WHERE ${col} IS NOT NULL`).all() as Array<{ id: string; v: unknown }>;
+      const upd = db.prepare(`UPDATE ${table} SET ${col} = NULL WHERE id = ?`);
+      for (const r of rows) {
+        if (typeof r.v === "string" && isPlausibleIso(r.v)) continue;
+        upd.run(r.id);
+        dates++;
+      }
+    };
+    db.transaction(() => {
+      fix("tasks", "due_date");
+      fix("deals", "planned_shipment_date");
+      fix("deals", "planned_presentation_date");
+    })();
+    if (orphans || dates) console.warn(`[aniq] repair: removed ${orphans} orphan notifications, cleared ${dates} invalid dates`);
+  } catch (err) {
+    console.error(`[aniq] repair failed: ${err instanceof Error ? err.message.slice(0, 200) : "error"}`);
   }
 }
 
@@ -272,6 +345,7 @@ export function getDb(): Db {
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
   migrate(db);
+  repairData(db);
   seed(db);
   globalThis.__aniqDb = db;
   return db;

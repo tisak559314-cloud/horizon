@@ -43,6 +43,22 @@ export function computeVerdict(result: CheckResult): AiSummary["verdict"] {
   return "ready";
 }
 
+/** Pros never claim what only paper originals can show: the service sees a scan (D8). */
+const PAPER_CLAIM = /подпис|печат|штамп|оригинал|отметк|завер|imzo|muhr|asl nusxa|belgi|tasdiq|signature|signed|stamp|seal|original|mark|authenticat/i;
+export const MAX_PROS = 4;
+
+/** Up to MAX_PROS short lines, no paper-only claims, no duplicates. */
+export function cleanPros(pros: string[]): string[] {
+  const out: string[] = [];
+  for (const p of pros) {
+    const t = p.trim();
+    if (!t || PAPER_CLAIM.test(t) || out.includes(t)) continue;
+    out.push(t);
+    if (out.length === MAX_PROS) break;
+  }
+  return out;
+}
+
 function line(f: Finding): string {
   return f.message && f.message !== f.title ? `${f.title} — ${f.message}` : f.title;
 }
@@ -123,7 +139,8 @@ export function rulesSummary(result: CheckResult, terms: LcTerms | null, lang: L
     }));
   }
   // One line per distinct title: rule 05 / 04 produce one finding per document with the same wording.
-  for (const title of [...new Set(ok.map((f) => f.title))].slice(0, 8)) pros.push(title);
+  // Rule 16 (signatures / stamps) is left out: the scan cannot prove the originals are signed.
+  for (const title of new Set(ok.filter((f) => f.ruleCode !== "16").map((f) => f.title))) pros.push(title);
   if (!pros.length && terms?.lcNumber) {
     pros.push(L(lang, { ru: `Условия аккредитива ${terms.lcNumber} прочитаны`, uz: `${terms.lcNumber} akkreditiv shartlari o'qildi`, en: `Terms of LC ${terms.lcNumber} were read` }));
   }
@@ -170,21 +187,25 @@ export function rulesSummary(result: CheckResult, terms: LcTerms | null, lang: L
   }
   add(BANK_DECIDES[lang]);
 
-  return { verdict, headline, pros, cons, recommendations, generatedBy: "rules", model: null };
+  return { verdict, headline, pros: cleanPros(pros), cons, recommendations, generatedBy: "rules", model: null };
 }
 
 export async function summarizeFindings(opts: { result: CheckResult; terms: LcTerms | null; lang: Lang }): Promise<AiSummary> {
   const fallback = rulesSummary(opts.result, opts.terms, opts.lang);
   if (!aiEnabled()) return fallback;
   const langName = { ru: "Russian", uz: "Uzbek (Latin script)", en: "English" }[opts.lang];
+  const open = opts.result.findings.filter(isOpen);
   const findings = opts.result.findings.map((f) => ({
+    id: f.key,
     rule: f.ruleCode,
     status: f.status,
     severity: f.severity,
     title: f.title,
     message: f.message,
     action: f.action,
-    documents: f.refs.map((r) => r.docLabel),
+    documents: [...new Set(f.refs.map((r) => r.docLabel))],
+    // exact numbers the wording must reuse (e.g. rule 15: the legal last day and the delay in days)
+    ...(isOpen(f) ? { numbers: pickNumbers(f) } : {}),
   }));
   const payload = {
     verdict: fallback.verdict,
@@ -199,7 +220,9 @@ export async function summarizeFindings(opts: { result: CheckResult; terms: LcTe
     `Write in ${langName}. No jargon, no slogans. Each list item is one short sentence.`,
     "Ground every statement ONLY in the findings provided. Do not add new problems, numbers, legal references or bank conditions.",
     "The verdict is already decided by code — explain it, never contradict it. Never promise payment; the bank makes the final decision.",
-    "pros: what is in order (from ok findings / coverage). cons: each open discrepancy or needs-review item with its documents. recommendations: concrete next steps (who does what), max 6.",
+    "pros: at most 4 short lines about what is in order. Do not repeat individual rule checks one by one — a table of matched rules is shown separately. Never claim that signatures, stamps, seals or originals are present: the service sees only a scan.",
+    "cons: one item per open finding (status discrepancy or needs_review), none may be left out; put the finding id(s) in ids. Name the document and copy numbers, dates and day counts exactly as given (for a late presentation use lastPresentationDate and the day count from numbers). Missing documents also go to cons (ids: []).",
+    "recommendations: concrete next steps (who does what), max 6.",
     "",
     UNTRUSTED_DATA_RULES,
   ].join("\n");
@@ -215,10 +238,53 @@ export async function summarizeFindings(opts: { result: CheckResult; terms: LcTe
   return {
     verdict: fallback.verdict,
     headline: r.data.headline || fallback.headline,
-    pros: r.data.pros.slice(0, 10),
-    cons: r.data.cons.slice(0, 12),
+    pros: cleanPros(r.data.pros),
+    cons: ensureCons(r.data.cons, open, opts.result, opts.result.coverage.missing.length ? fallback.cons[0] ?? null : null),
     recommendations: r.data.recommendations.slice(0, 8),
     generatedBy: "ai",
     model: modelName(),
   };
+}
+
+function pickNumbers(f: Finding): Record<string, unknown> {
+  const d = f.details ?? {};
+  const out: Record<string, unknown> = {};
+  for (const k of ["expected", "actual", "difference", "unit", "lastPresentationDate", "recommendedPresentationDate", "shipmentDate"]) {
+    const v = (d as Record<string, unknown>)[k];
+    if (v != null && (typeof v === "string" || typeof v === "number")) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * CF-9: every open finding must appear in cons. The model's items are kept when they cite a real open finding (or are the
+ * missing-documents line); any open finding no item cites gets the deterministic line from the rules summary.
+ */
+export function ensureCons(
+  aiCons: Array<{ ids: string[]; text: string }>,
+  open: Finding[],
+  result: CheckResult,
+  missingLine: string | null = null,
+): string[] {
+  const openKeys = new Set(open.map((f) => f.key));
+  const covered = new Set<string>();
+  const out: string[] = [];
+  let generalKept = false;
+  for (const c of aiCons) {
+    const text = c.text.trim();
+    if (!text) continue;
+    const ids = c.ids.filter((id) => openKeys.has(id));
+    if (ids.length) {
+      ids.forEach((id) => covered.add(id));
+      out.push(text);
+    } else if (!c.ids.length && result.coverage.missing.length && !generalKept) {
+      // the one "missing documents" line without ids
+      generalKept = true;
+      out.push(text);
+    }
+    // anything else cites no open finding and is dropped (it could be invented)
+  }
+  if (result.coverage.missing.length && !generalKept && missingLine) out.unshift(missingLine);
+  for (const f of open) if (!covered.has(f.key)) out.push(line(f));
+  return out;
 }

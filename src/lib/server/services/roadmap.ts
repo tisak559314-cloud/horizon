@@ -4,7 +4,7 @@ import type { Deal, DocType, MilestoneKind, Responsible, RoadmapTask } from "@/l
 import { getDeal } from "../repos/deals";
 import { deleteTask, insertTask, listTasks, updateTask } from "../repos/tasks";
 import { isIsoDate, today } from "../util";
-import { lcState, presentDocTypes, shipmentDateFor } from "./context";
+import { actualShipmentDateFor, lcState, presentDocTypes } from "./context";
 
 type NewTask = Omit<RoadmapTask, "id" | "dealId" | "createdAt" | "completedAt" | "status"> & { status?: RoadmapTask["status"] };
 
@@ -34,7 +34,9 @@ export async function regenerateRoadmap(dealId: string, opts: { ai?: boolean } =
   const { terms } = lcState(dealId);
   if (!terms) return listTasks(dealId);
   const t0 = today();
-  const shipmentDate = shipmentDateFor(deal);
+  // only the transport document's date is a shipment: the engine takes the planned date from deal.plannedShipmentDate
+  // itself, and must not mark «Отгрузка» done or «отгружено» on a plan
+  const shipmentDate = actualShipmentDateFor(deal);
 
   const base = buildRoadmap(terms, {
     today: t0,

@@ -1,4 +1,4 @@
-import { computeDeadlines, effectiveTerms } from "@/lib/engine";
+import { computeDeadlines, effectiveTerms, isValidIso } from "@/lib/engine";
 import type { DeadlineInfo, Deal, DocType, LcAmendment, LcTerms, LcVersion } from "@/lib/types";
 import { currentDocs, listFacts } from "../repos/documents";
 import { latestLc, listAmendments } from "../repos/lc";
@@ -35,20 +35,28 @@ export function presentDocTypes(dealId: string): DocType[] {
   return [...new Set(currentShippingDocs(dealId).map((d) => d.docType))];
 }
 
-/** Actual shipment date from the current transport document (CMR / B/L / AWB), else the planned date. */
-export function shipmentDateFor(deal: Deal): string | null {
+/** Actual shipment date from the current transport document (CMR / B/L / AWB); null while the goods are not shipped. */
+export function actualShipmentDateFor(deal: Deal): string | null {
   const transport = currentShippingDocs(deal.id).filter((d) => ["CMR", "BILL_OF_LADING", "AIR_WAYBILL"].includes(d.docType));
   for (const d of transport) {
-    const f = listFacts(d.id).find((x) => x.field === "shipment_date" && typeof x.value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(x.value));
+    const f = listFacts(d.id).find((x) => x.field === "shipment_date" && typeof x.value === "string" && isValidIso(x.value));
     if (f) return f.value as string;
   }
-  return deal.plannedShipmentDate;
+  return null;
+}
+
+/** The shipment date deadlines are computed from and where it came from: the transport document, else the planned date. */
+export function shipmentFor(deal: Deal): { date: string | null; source: "actual" | "planned" | null } {
+  const actual = actualShipmentDateFor(deal);
+  if (actual) return { date: actual, source: "actual" };
+  return deal.plannedShipmentDate ? { date: deal.plannedShipmentDate, source: "planned" } : { date: null, source: null };
 }
 
 export function deadlinesFor(deal: Deal, terms: LcTerms | null): DeadlineInfo | null {
   if (!terms) return null;
   try {
-    return computeDeadlines(terms, { shipmentDate: shipmentDateFor(deal), lang: deal.reportLanguage });
+    const s = shipmentFor(deal);
+    return computeDeadlines(terms, { shipmentDate: s.date, shipmentSource: s.source ?? undefined, lang: deal.reportLanguage });
   } catch {
     return null;
   }

@@ -262,16 +262,19 @@ export function rule15(ctx: Ctx): Finding[] {
   const rec = dl.recommendedPresentationDate ?? last;
   if (presentation > last) {
     const late = diffDays(last, presentation);
+    const calc = dl.basis.split(" → ")[0];
     return [
       mk("15", "presentation", {
         status: "discrepancy",
         severity: "critical",
         title: pick(lang, { ru: `Подача позже срока на ${late} дн.`, uz: `Topshirish muddatdan ${late} kun kech`, en: `Presentation late by ${late} day(s)` }),
+        // One reference date (CF-5): the legal last day counts the delay; the "present by Friday" advice from the
+        // basis is dropped here — after the deadline it only contradicts the day count.
         message:
           pick(lang, {
-            ru: `${planned ? "Плановая дата подачи" : "Сегодня"} ${formatDate(presentation)}, последний день — ${formatDate(last)} (${dl.limitingFactor === "expiry" ? "истечение LC" : "срок после отгрузки"}). ${dl.basis}.`,
-            uz: `${planned ? "Rejalashtirilgan topshirish sanasi" : "Bugun"} ${formatDate(presentation)}, oxirgi kun — ${formatDate(last)} (${dl.limitingFactor === "expiry" ? "LC muddati tugashi" : "jo'natishdan keyingi muddat"}). ${dl.basis}.`,
-            en: `${planned ? "Planned presentation date" : "Today"} ${formatDate(presentation)}, the last day is ${formatDate(last)} (${dl.limitingFactor === "expiry" ? "LC expiry" : "period after shipment"}). ${dl.basis}.`,
+            ru: `${planned ? "Плановая дата подачи" : "Сегодня"} ${formatDate(presentation)}. Последний день подачи — ${weekdayShort(last, lang)} ${formatDate(last)} (${dl.limitingFactor === "expiry" ? "истечение LC" : "срок после отгрузки"}: ${calc}).`,
+            uz: `${planned ? "Rejalashtirilgan topshirish sanasi" : "Bugun"} ${formatDate(presentation)}. Topshirishning oxirgi kuni — ${weekdayShort(last, lang)} ${formatDate(last)} (${dl.limitingFactor === "expiry" ? "LC muddati tugashi" : "jo'natishdan keyingi muddat"}: ${calc}).`,
+            en: `${planned ? "Planned presentation date" : "Today"} ${formatDate(presentation)}. The last day for presentation was ${weekdayShort(last, lang)} ${formatDate(last)} (${dl.limitingFactor === "expiry" ? "LC expiry" : "period after shipment"}: ${calc}).`,
           }),
         action: pick(lang, {
           ru: "Срочно свяжитесь с банком: уточните возможность подачи и запросите согласие покупателя или изменение LC. Даже согласие покупателя не гарантирует выплату.",

@@ -1,8 +1,9 @@
-import type { Metadata } from "next";
+import { pageMetadata } from "@/components/shell/meta";
 import { RequireAuth } from "@/components/shell/RequireAuth";
 import { DealCosts } from "@/components/tools/DealCosts";
 
-export const metadata: Metadata = { title: "Сколько стоит задержка" };
+// translated per the aniq_lang cookie
+export const generateMetadata = () => pageMetadata("meta.costs");
 
 export default async function CostsPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;

@@ -4,7 +4,7 @@
  * The toolbar and the contents strip are hidden in print; every paper starts on a new page.
  */
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
 import type { DraftDocument } from "@/lib/types";
@@ -15,6 +15,8 @@ import { Icon } from "@/components/ui/Icon";
 import { Skeleton } from "@/components/ui/Spinner";
 import { DRAFT_ICON, DRAFT_TYPES } from "./builder";
 import { DraftPaper } from "./DraftPaper";
+import { precheckView } from "./precheck";
+import { useDeal } from "./useDeal";
 
 export function KitPrint({ dealId, ids }: { dealId: string; ids: string[] }) {
   const { t } = useI18n();
@@ -22,6 +24,13 @@ export function KitPrint({ dealId, ids }: { dealId: string; ids: string[] }) {
   const [error, setError] = useState<string | null>(null);
   const builderHref = `/deals/${encodeURIComponent(dealId)}/builder`;
   const key = ids.join(",");
+  // the same pre-check the builder shows («замечаний: 1»), so the set is not printed as if it were clean
+  const { data: deal } = useDeal(dealId);
+  const remarks = useMemo(
+    () => (drafts && deal ? drafts.map((d) => ({ d, own: precheckView(d, deal.documents, t).own })).filter((x) => x.own.length > 0) : null),
+    [drafts, deal, t],
+  );
+  const remarkCount = (id: string) => remarks?.find((x) => x.d.id === id)?.own.length ?? 0;
 
   const load = useCallback(() => {
     const list = key ? key.split(",") : [];
@@ -42,8 +51,8 @@ export function KitPrint({ dealId, ids }: { dealId: string; ids: string[] }) {
       <div className="page pb-12 pt-10">
         <EmptyState
           sticker="document"
-          title={t("tools.print.notFound")}
-          text={t("tools.print.notFoundText")}
+          title={t("tools.kitPrint.notFound")}
+          text={t("tools.kitPrint.notFoundText")}
           action={
             <Button href={builderHref} variant="dark" icon="arrow-left">
               {t("tools.print.back")}
@@ -80,10 +89,52 @@ export function KitPrint({ dealId, ids }: { dealId: string; ids: string[] }) {
                   <span className="grid h-7 w-7 place-items-center rounded-full bg-bg-2 tabular-nums">{i + 1}</span>
                   <DocTypeIcon docType={DRAFT_ICON[d.docType]} size={16} />
                   {t(`tools.b.short.${d.docType}`)}
+                  {remarkCount(d.id) ? (
+                    <span className="grid h-6 min-w-6 place-items-center rounded-full bg-amber px-1.5 text-xs font-bold text-ink tabular-nums" aria-label={t("tools.b.warningsN", { n: remarkCount(d.id) })}>
+                      {remarkCount(d.id)}
+                    </span>
+                  ) : null}
                 </a>
               </li>
             ))}
           </ol>
+        ) : null}
+        {remarks && remarks.length ? (
+          <div className="notice notice-warn m-0 grid gap-2" role="status">
+            <p className="m-0 flex items-center gap-2 font-semibold">
+              <Icon name="alert" size={18} />
+              {t("tools.kitPrint.remarks", { n: remarks.reduce((n, x) => n + x.own.length, 0) })}
+            </p>
+            <ul className="m-0 grid list-none gap-1.5 p-0 text-sm">
+              {remarks.map(({ d, own }) => (
+                <li key={d.id} className="grid gap-0.5">
+                  <a href={`#sheet-${d.id}`} className="font-semibold underline decoration-1 underline-offset-4">
+                    {t(`tools.b.short.${d.docType}`)}
+                    {d.number ? (
+                      <>
+                        {" "}
+                        <span className="whitespace-nowrap">{d.number}</span>
+                      </>
+                    ) : null}
+                  </a>
+                  {own.map((x, i) => (
+                    <span key={i} className="text-ink-2">
+                      {x.text}
+                    </span>
+                  ))}
+                </li>
+              ))}
+            </ul>
+            <Link href={builderHref} className="inline-flex min-h-10 w-fit items-center gap-1.5 text-sm font-semibold underline decoration-1 underline-offset-4">
+              {t("tools.kitPrint.fix")}
+              <Icon name="arrow-right" size={16} />
+            </Link>
+          </div>
+        ) : remarks ? (
+          <p className="m-0 flex items-center gap-2 text-sm font-semibold text-ink-2" role="status">
+            <span className="h-2.5 w-2.5 rounded-full bg-mint" aria-hidden="true" />
+            {t("tools.kitPrint.clean")}
+          </p>
         ) : null}
         {drafts ? <p className="m-0 text-sm text-ink-3">{t("tools.kitPrint.hint")}</p> : null}
         {error ? (

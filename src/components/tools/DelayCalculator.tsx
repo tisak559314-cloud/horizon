@@ -5,17 +5,17 @@
  * Empty by default — only the expected receipt may be prefilled (e.g. the LC amount on /deals/[id]/costs).
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { computeDelayScenario, delaySavings, interestTable, PDF_EXAMPLE_SCENARIO, simpleInterest } from "@/lib/engine";
+import { bridgePeriods, computeDelayScenario, delaySavings, interestTable, PDF_EXAMPLE_SCENARIO, simpleInterest, type DelayScenarioOutcome } from "@/lib/engine";
 import { useI18n } from "@/lib/i18n";
-import type { DelayScenarioInput, DelayScenarioResult, Lang } from "@/lib/types";
+import type { DelayScenarioInput, Lang } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Chip, ChipGroup } from "@/components/ui/Chip";
 import { Field, Input } from "@/components/ui/Field";
 import { Icon } from "@/components/ui/Icon";
 import { cx } from "@/components/ui/utils";
-import { loanPending, toScenarioInput, type FormState } from "./calc";
-import { chartDays, codeAfter, DELAY_CHIPS, money, num, parseInt0, parseNum } from "./format";
+import { fieldErrors, isNoDelay, keepDays, keepMoney, loanPending, MAX_DELAY_DAYS, MAX_RATE_PCT, missingEssentials, toScenarioInput, type FormState } from "./calc";
+import { chartDays, codeAfter, DELAY_CHIPS, money, num, parseInt0 } from "./format";
 
 export interface DelayCalculatorProps {
   /** Prefill the expected receipt (e.g. LC amount). Nothing else is prefilled. */
@@ -110,27 +110,45 @@ export function DelayCalculator({ initialReceipt, currency, className, stickyOff
     [f, t],
   );
   const result = useMemo(() => (input ? computeDelayScenario(input, lang) : null), [input, lang]);
-  const totalAmount = result ? result.totalExtraCost : null;
+  const errs = useMemo(() => fieldErrors(f), [f]);
+  const noDelay = isNoDelay(f);
+  const totalAmount = result ? result.totalExtraCost : noDelay ? 0 : null;
   const totalDays = input?.delayDays ?? 0;
   useEffect(() => {
     onTotal?.(totalAmount !== null ? { amount: totalAmount, currency: f.currency, days: totalDays } : null);
   }, [onTotal, totalAmount, totalDays, f.currency]);
+  /** Error text under a field (sets aria-invalid through Field). */
+  const er = (k: string) => (errs[k] ? t(`tools.calc.err.${errs[k]}`, { max: MAX_DELAY_DAYS, rate: MAX_RATE_PCT }) : undefined);
+  /** Field name of an error key, for «Исправьте: …» in the result panel and the phone bar. */
+  const errLabel = (k: string) => {
+    const row = /^(pay|cost)\.(\d+)\./.exec(k);
+    if (row) {
+      const list: Array<{ id: number }> = row[1] === "pay" ? f.payments : f.extraCosts;
+      const n = list.findIndex((x) => String(x.id) === row[2]) + 1;
+      return t(row[1] === "pay" ? "tools.calc.paymentN" : "tools.calc.costN", { n });
+    }
+    return t(LABEL_KEY[k] ?? "tools.calc.total");
+  };
+  const errorKeys = Object.keys(errs);
+  /** Bad values block the total (no partial sums); the first one is named in the panel and in the phone bar. */
+  const fix = [...new Set(errorKeys.map(errLabel))].map((label, i) => ({ id: i === 0 ? fieldId(errorKeys[0]) : "", label }));
   /** What the first answer still needs (phones: shown in the dark bar, a tap focuses the field). */
-  const receiptNum = parseNum(f.expectedReceipt);
-  const delayParsed = parseInt0(f.delayDays);
-  const missing: Array<{ id: string; label: string }> = [
-    ...(receiptNum === null || receiptNum <= 0 ? [{ id: "calc-receipt", label: t("tools.calc.missReceipt") }] : []),
-    ...(delayParsed === null || delayParsed <= 0 ? [{ id: "calc-delay", label: t("tools.calc.missDelay") }] : []),
-  ];
+  const missing: Array<{ id: string; label: string }> = missingEssentials(f).map((k) =>
+    k === "receipt" ? { id: "calc-receipt", label: t("tools.calc.missReceipt") } : { id: "calc-delay", label: t("tools.calc.missDelay") },
+  );
+  const blockedByError = !noDelay && errorKeys.length > 0;
 
   const currencies = BASE_CURRENCIES.includes(cur) ? BASE_CURRENCIES : [cur, ...BASE_CURRENCIES];
   const delayNum = parseInt0(f.delayDays);
+  /** Payment / cost rows: the inputs sit outside <Field>, so they get aria-invalid and their own error line. */
+  const rowErr = (key: string) => (errs[key] ? { "aria-invalid": true as const, "aria-describedby": `${fieldId(key)}-err` } : {});
   const m = (n: number | null | undefined, sign = false) => money(n, f.currency, lang, { sign });
 
   return (
     <div className={cx("grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]", className)}>
       {/* ───────────── inputs ───────────── */}
-      <Card className="grid min-w-0 gap-6" aria-labelledby="calc-inputs-h">
+      {/* the card is the container: field pairs sit side by side only when the card itself is wide enough */}
+      <Card className="@container grid min-w-0 gap-6" aria-labelledby="calc-inputs-h">
         {/* one action next to the title: the example while the form is as it opened, «Очистить» once something is typed */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
           <h2 id="calc-inputs-h" className="h3 mr-auto">
@@ -155,18 +173,19 @@ export function DelayCalculator({ initialReceipt, currency, className, stickyOff
               </Chip>
             ))}
           </ChipGroup>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field id="calc-receipt" label={t("tools.calc.receipt")} hint={t("tools.calc.receiptHint")}>
-              <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.receipt")} suffix={f.currency} value={f.expectedReceipt} onChange={(e) => set("expectedReceipt", e.target.value)} />
+          <div className="grid gap-4 @[30rem]:grid-cols-2">
+            <Field id="calc-receipt" label={t("tools.calc.receipt")} hint={t("tools.calc.receiptHint")} error={er("receipt")}>
+              <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.receipt")} suffix={f.currency} value={f.expectedReceipt} onChange={(e) => set("expectedReceipt", keepMoney(e.target.value))} />
             </Field>
-            <Field label={t("tools.calc.opening")} hint={t("tools.calc.openingHint")}>
-              <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.opening")} suffix={f.currency} value={f.openingBalance} onChange={(e) => set("openingBalance", e.target.value)} />
+            <Field id="calc-opening" label={t("tools.calc.opening")} hint={t("tools.calc.openingHint")} error={er("opening")}>
+              <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.opening")} suffix={f.currency} value={f.openingBalance} onChange={(e) => set("openingBalance", keepMoney(e.target.value))} />
             </Field>
           </div>
-          <Field id="calc-delay" label={t("tools.calc.delay")} hint={t("tools.calc.delayHint")}>
-            <Input inputMode="numeric" autoComplete="off" placeholder={t("tools.calc.ph.delay")} suffix={t("tools.unit.days")} value={f.delayDays} onChange={(e) => set("delayDays", e.target.value)} />
+          <Field id="calc-delay" label={t("tools.calc.delay")} hint={t("tools.calc.delayHint")} error={er("delay")}>
+            <Input inputMode="numeric" autoComplete="off" maxLength={4} placeholder={t("tools.calc.ph.delay")} suffix={t("tools.unit.days")} value={f.delayDays} onChange={(e) => set("delayDays", keepDays(e.target.value))} />
           </Field>
-          <ChipGroup label={t("tools.calc.delayChips")}>
+          {/* narrow card: two even rows of three — never one chip alone on a second line */}
+          <ChipGroup label={t("tools.calc.delayChips")} className="grid grid-cols-3 @[30rem]:flex">
             {DELAY_CHIPS.map((d) => (
               <Chip key={d} selected={delayNum === d} onClick={() => set("delayDays", String(d))}>
                 {t("common.days", { n: d })}
@@ -176,12 +195,12 @@ export function DelayCalculator({ initialReceipt, currency, className, stickyOff
         </Group>
 
         <Group title={t("tools.calc.g.loan")}>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={t("tools.calc.loan")} hint={t("tools.calc.loanHint")}>
-              <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.loan")} suffix={f.currency} value={f.loanToRepay} onChange={(e) => set("loanToRepay", e.target.value)} />
+          <div className="grid gap-4 @[30rem]:grid-cols-2">
+            <Field id="calc-loan" label={t("tools.calc.loan")} hint={t("tools.calc.loanHint")} error={er("loan")}>
+              <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.loan")} suffix={f.currency} value={f.loanToRepay} onChange={(e) => set("loanToRepay", keepMoney(e.target.value))} />
             </Field>
-            <Field label={t("tools.calc.rate")} hint={t("tools.calc.rateHint")}>
-              <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.rate")} suffix="%" value={f.loanRatePct} onChange={(e) => set("loanRatePct", e.target.value)} />
+            <Field id="calc-rate" label={t("tools.calc.rate")} hint={t("tools.calc.rateHint")} error={er("rate")}>
+              <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.rate")} suffix="%" value={f.loanRatePct} onChange={(e) => set("loanRatePct", keepMoney(e.target.value))} />
             </Field>
           </div>
           <div id="calc-ext" className="grid gap-2">
@@ -217,22 +236,33 @@ export function DelayCalculator({ initialReceipt, currency, className, stickyOff
               </div>
               <div className="col-span-2 grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] gap-2">
                 <Input
+                  id={fieldId(`pay.${p.id}.day`)}
                   inputMode="numeric"
+                  maxLength={4}
                   aria-label={t("tools.calc.paymentDay", { n: i + 1 })}
+                  {...rowErr(`pay.${p.id}.day`)}
                   placeholder={t("tools.calc.ph.day")}
                   suffix={t("tools.unit.day")}
                   value={p.day}
-                  onChange={(e) => set("payments", f.payments.map((x) => (x.id === p.id ? { ...x, day: e.target.value } : x)))}
+                  onChange={(e) => set("payments", f.payments.map((x) => (x.id === p.id ? { ...x, day: keepDays(e.target.value) } : x)))}
                 />
                 <Input
+                  id={fieldId(`pay.${p.id}.amount`)}
                   inputMode="decimal"
                   aria-label={t("tools.calc.paymentAmount", { n: i + 1 })}
+                  {...rowErr(`pay.${p.id}.amount`)}
                   placeholder="0"
                   suffix={f.currency}
                   value={p.amount}
-                  onChange={(e) => set("payments", f.payments.map((x) => (x.id === p.id ? { ...x, amount: e.target.value } : x)))}
+                  onChange={(e) => set("payments", f.payments.map((x) => (x.id === p.id ? { ...x, amount: keepMoney(e.target.value) } : x)))}
                 />
               </div>
+              <RowErrors
+                items={[
+                  { key: `pay.${p.id}.day`, label: t("tools.calc.paymentDay", { n: i + 1 }), text: er(`pay.${p.id}.day`) },
+                  { key: `pay.${p.id}.amount`, label: t("tools.calc.paymentAmount", { n: i + 1 }), text: er(`pay.${p.id}.amount`) },
+                ]}
+              />
             </div>
           ))}
           <div>
@@ -243,8 +273,8 @@ export function DelayCalculator({ initialReceipt, currency, className, stickyOff
         </Group>
 
         <Group title={t("tools.calc.g.bridge")}>
-          <Field label={t("tools.calc.bridgeRate")} hint={t("tools.calc.bridgeRateHint")}>
-            <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.bridgeRate")} suffix="%" value={f.bridgeRatePct} onChange={(e) => set("bridgeRatePct", e.target.value)} />
+          <Field id="calc-bridgeRate" label={t("tools.calc.bridgeRate")} hint={t("tools.calc.bridgeRateHint")} error={er("bridgeRate")}>
+            <Input inputMode="decimal" autoComplete="off" placeholder={t("tools.calc.ph.bridgeRate")} suffix="%" value={f.bridgeRatePct} onChange={(e) => set("bridgeRatePct", keepMoney(e.target.value))} />
           </Field>
           <div className="grid gap-2">
             <span className="field-label">
@@ -273,16 +303,19 @@ export function DelayCalculator({ initialReceipt, currency, className, stickyOff
               <div className="self-center">
                 <Button variant="ghost" iconOnly icon="trash" aria-label={t("tools.calc.removeRow", { n: i + 1 })} onClick={() => set("extraCosts", f.extraCosts.filter((x) => x.id !== c.id))} />
               </div>
-              <div className="col-span-2 grid sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+              <div className="col-span-2 grid @[30rem]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                 <Input
+                  id={fieldId(`cost.${c.id}.amount`)}
                   inputMode="decimal"
                   aria-label={t("tools.calc.costAmount", { n: i + 1 })}
+                  {...rowErr(`cost.${c.id}.amount`)}
                   placeholder="0"
                   suffix={f.currency}
                   value={c.amount}
-                  onChange={(e) => set("extraCosts", f.extraCosts.map((x) => (x.id === c.id ? { ...x, amount: e.target.value } : x)))}
+                  onChange={(e) => set("extraCosts", f.extraCosts.map((x) => (x.id === c.id ? { ...x, amount: keepMoney(e.target.value) } : x)))}
                 />
               </div>
+              <RowErrors items={[{ key: `cost.${c.id}.amount`, label: t("tools.calc.costAmount", { n: i + 1 }), text: er(`cost.${c.id}.amount`) }]} />
             </div>
           ))}
           <div>
@@ -300,23 +333,77 @@ export function DelayCalculator({ initialReceipt, currency, className, stickyOff
         </h2>
         {input && result ? (
           <DelayResults input={input} r={result} m={m} lang={lang} savingTo={savingTo} setSavingTo={setSavingTo} loanPending={pending} onAnswer={askExtension} />
+        ) : noDelay ? (
+          <div className="lg:sticky lg:top-[var(--calc-top)]">
+            <NoDelayResult amount={m(0)} />
+          </div>
         ) : (
           <div className="lg:sticky lg:top-[var(--calc-top)]">
-            <EmptyResults />
+            <EmptyResults fix={blockedByError ? fix.map((x) => x.label) : null} />
           </div>
         )}
       </section>
-      <PhoneTotal amount={input && result ? m(result.totalExtraCost) : null} days={totalDays} missing={missing} />
+      <PhoneTotal
+        amount={totalAmount !== null ? m(totalAmount) : null}
+        days={totalDays}
+        missing={blockedByError ? [] : missing}
+        fix={blockedByError ? fix : []}
+        state={result ? "result" : noDelay ? "none" : blockedByError ? "fix" : "empty"}
+      />
     </div>
   );
 }
 
+/** Field name per error key (row keys are named by their row number, see errLabel). */
+const LABEL_KEY: Record<string, string> = {
+  receipt: "tools.calc.receipt",
+  opening: "tools.calc.opening",
+  delay: "tools.calc.delay",
+  loan: "tools.calc.loan",
+  rate: "tools.calc.rate",
+  bridgeRate: "tools.calc.bridgeRate",
+};
+
+/** Element id of a form field by its error key: "pay.3.day" → "calc-pay-3-day". */
+const fieldId = (key: string) => `calc-${key.replace(/\./g, "-")}`;
+
+/** Error lines under a payment / cost row (its inputs sit outside <Field>). */
+function RowErrors({ items }: { items: Array<{ key: string; label: string; text: string | undefined }> }) {
+  const shown = items.filter((x) => x.text);
+  if (!shown.length) return null;
+  return (
+    <div className="col-span-2 grid gap-0.5">
+      {shown.map((x) => (
+        <span key={x.key} id={`${fieldId(x.key)}-err`} className="field-error" role="alert">
+          {x.label}: {x.text}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+type BarState = "result" | "none" | "fix" | "empty";
+
 /**
- * Phones: the result sits under the whole form, so a dark line holds above the bottom navigation (skill §12).
+ * Phones: the result sits under the whole form, so a dark line holds above the bottom navigation (skill §12) — or
+ * 12px above the screen edge when there is no navigation (logged out): the offset comes from --bottom-bar-h.
  * With a result it shows the total and scrolls to the breakdown; before that it says what the first answer still
- * needs and a tap focuses that field. It hides while the total panel itself is on screen or above it.
+ * needs (or which field to fix) and a tap focuses that field. It hides while the result panel — empty or filled — is
+ * on screen or above it, so at the end of the page it never covers the footer.
  */
-function PhoneTotal({ amount, days, missing }: { amount: string | null; days: number; missing: Array<{ id: string; label: string }> }) {
+function PhoneTotal({
+  amount,
+  days,
+  missing,
+  fix,
+  state,
+}: {
+  amount: string | null;
+  days: number;
+  missing: Array<{ id: string; label: string }>;
+  fix: Array<{ id: string; label: string }>;
+  state: BarState;
+}) {
   const { t } = useI18n();
   const [totalSeen, setTotalSeen] = useState(false);
   const [inView, setInView] = useState(true);
@@ -330,31 +417,34 @@ function PhoneTotal({ amount, days, missing }: { amount: string | null; days: nu
     io.observe(root);
     return () => io.disconnect();
   }, []);
+  // the panel element changes with the state (empty / fix / no delay / result) — observe the one on screen
   useEffect(() => {
-    if (!ready) return;
     const el = document.getElementById("calc-total");
     if (!el || typeof IntersectionObserver === "undefined") return;
     const io = new IntersectionObserver(([e]) => setTotalSeen(e.isIntersecting || e.boundingClientRect.top < 0), { threshold: 0.15 });
     io.observe(el);
     return () => io.disconnect();
-  }, [ready]);
-  // without a result there is no total panel to have seen
-  const hidden = (ready && totalSeen) || !inView;
+  }, [state]);
+  const hidden = totalSeen || !inView;
   const smooth = () => (window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth") as ScrollBehavior;
+  const target = fix[0] ?? missing[0] ?? null;
   const onClick = () => {
     if (ready) {
       document.getElementById("calc-total")?.scrollIntoView({ behavior: smooth(), block: "start" });
       return;
     }
-    const el = missing[0] ? (document.getElementById(missing[0].id) as HTMLInputElement | null) : null;
+    const el = target?.id ? (document.getElementById(target.id) as HTMLInputElement | null) : null;
     if (!el) return;
     el.scrollIntoView({ behavior: smooth(), block: "center" });
     el.focus({ preventScroll: true });
   };
+  const need = fix.length
+    ? t("tools.calc.barFix", { what: fix.map((x) => x.label).join(", ") })
+    : t("tools.calc.barNeed", { what: missing.map((x) => x.label).join(t("tools.calc.barAnd")) });
   return (
     <>
-      {/* room for the bar, so it never covers the end of the page */}
-      <div ref={rootRef} aria-hidden="true" className="h-16 lg:hidden" />
+      {/* room for the bar (56px) and its 12px offset; the bottom navigation has its own room (body padding) */}
+      <div ref={rootRef} aria-hidden="true" className="h-[68px] lg:hidden" />
       <button
         type="button"
         aria-hidden={hidden || undefined}
@@ -362,7 +452,7 @@ function PhoneTotal({ amount, days, missing }: { amount: string | null; days: nu
         onClick={onClick}
         className={cx(
           "fixed inset-x-2.5 z-[60] flex min-h-14 items-center justify-between gap-3 rounded-[20px] border-[1.5px] border-ink bg-dark px-5 py-2 text-left text-white shadow-[0_10px_30px_-8px_rgba(10,11,16,0.35)] transition-[opacity,transform] duration-300 lg:hidden",
-          "bottom-[calc(20px+env(safe-area-inset-bottom))] [@media(max-width:640px)]:bottom-[calc(100px+env(safe-area-inset-bottom))]",
+          "bottom-[calc(var(--bottom-bar-h)+12px+env(safe-area-inset-bottom))]",
           hidden ? "pointer-events-none translate-y-3 opacity-0" : "opacity-100",
         )}
       >
@@ -371,11 +461,11 @@ function PhoneTotal({ amount, days, missing }: { amount: string | null; days: nu
           {ready ? (
             <span className="num truncate text-xl text-lime">{amount}</span>
           ) : (
-            <span className="truncate text-sm font-semibold text-white">{t("tools.calc.barNeed", { what: missing.map((x) => x.label).join(t("tools.calc.barAnd")) })}</span>
+            <span className={cx("truncate text-sm font-semibold", fix.length ? "text-red" : "text-white")}>{need}</span>
           )}
         </span>
         <span className="inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold">
-          {ready ? t("tools.calc.toBreakdown") : t("tools.calc.barFill")}
+          {ready ? t("tools.calc.toBreakdown") : fix.length ? t("tools.calc.barFixGo") : t("tools.calc.barFill")}
           <Icon name={ready ? "chevron-down" : "arrow-right"} size={18} />
         </span>
       </button>
@@ -383,18 +473,21 @@ function PhoneTotal({ amount, days, missing }: { amount: string | null; days: nu
   );
 }
 
-/** Before the first numbers: the dark total panel with dashed slots for what will appear — no invented values. */
-function EmptyResults() {
+/**
+ * Before the first numbers: the dark total panel with dashed slots for what will appear — no invented values.
+ * `fix`: fields that hold a value we cannot use — the panel names them instead of asking for input again.
+ */
+function EmptyResults({ fix = null }: { fix?: string[] | null }) {
   const { t } = useI18n();
   const rows = [t("tools.calc.lineLoan"), t("tools.calc.g.bridge"), t("tools.calc.balanceAfter")];
   return (
-    <div className="panel grid gap-5 bg-dark p-6 text-white md:p-8">
-      <div className="grid gap-1.5">
+    <div id="calc-total" className="panel grid scroll-mt-[calc(var(--nav-h)+16px)] gap-5 bg-dark p-6 text-white md:p-8">
+      <div className="grid gap-1.5" role={fix ? "status" : undefined}>
         <p className="m-0 flex items-center gap-2 font-semibold">
-          <Icon name="calculator" size={20} className="text-lime" />
-          {t("tools.calc.emptyTitle")}
+          <Icon name={fix ? "alert" : "calculator"} size={20} className={fix ? "text-red" : "text-lime"} />
+          {fix ? t("tools.calc.fixTitle", { what: fix.join(", ") }) : t("tools.calc.emptyTitle")}
         </p>
-        <p className="m-0 text-sm text-white/65">{t("tools.calc.emptyText")}</p>
+        <p className="m-0 text-sm text-white/65">{fix ? t("tools.calc.fixText") : t("tools.calc.emptyText")}</p>
       </div>
       <div className="grid gap-2">
         <p className="m-0 text-sm font-semibold text-white/70">{t("tools.calc.total")}</p>
@@ -408,6 +501,18 @@ function EmptyResults() {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** Delay 0 days: the payment is on time, so there is nothing extra to pay — said plainly, not as an empty form. */
+function NoDelayResult({ amount }: { amount: string }) {
+  const { t } = useI18n();
+  return (
+    <div id="calc-total" className="panel grid scroll-mt-[calc(var(--nav-h)+16px)] gap-2 bg-dark p-6 text-white md:p-8" role="status">
+      <p className="m-0 text-sm font-semibold text-white/70">{t("tools.calc.total")}</p>
+      <p className="num m-0 text-[clamp(2.2rem,5vw,3.4rem)] text-lime">{amount}</p>
+      <p className="m-0 mt-1 font-semibold">{t("tools.calc.noDelay")}</p>
     </div>
   );
 }
@@ -435,7 +540,7 @@ export function DelayResults({
   onAnswer,
 }: {
   input: DelayScenarioInput;
-  r: DelayScenarioResult;
+  r: DelayScenarioOutcome;
   m: (n: number | null | undefined, sign?: boolean) => string;
   lang: Lang;
   savingTo: string;
@@ -460,25 +565,33 @@ export function DelayResults({
   const steps = r.steps.map((x) => codeAfter(tidyFormula(x)));
   const loanStep = loanSteps ? steps[0] : null;
   const bridgeSteps = mergeBridgeSteps(steps.slice(loanSteps, Math.max(loanSteps, steps.length - tail)), input, r, m);
-  const sumStep = parts ? steps[steps.length - 2] : null;
+  // «A + B = C» only says something with two or more parts («2 400 EUR = 2 400 EUR» is noise)
+  const sumStep = parts >= 2 ? steps[steps.length - 2] : null;
   const balanceStep = steps[steps.length - 1] ?? null;
+  const short = r.balanceAfterCosts < 0;
 
-  const showChart = input.loanToRepay > 0 && input.loanRatePct > 0;
+  // The chart and the savings card are about the old loan's interest — only when that loan is extended and runs on.
+  const showChart = input.loanExtensionAllowed && input.loanToRepay > 0 && input.loanRatePct > 0;
+
+  // Bridge wording follows the parts: «330 000 USD на 30 дн. + 60 000 USD на 25 дн.», one part keeps the short text.
+  const periods = r.bridgeLoan ? bridgePeriods(r.bridgeTranches) : [];
+  const bridgeParts = periods.map((p) => t("tools.calc.bridgePart", { amount: m(p.amount), days: p.days })).join(" + ");
 
   return (
     <>
       {/* from 1024 px the total stays in view while the lower fields are filled; the cards below scroll under it */}
-      <div className="lg:sticky lg:top-[var(--calc-top)] lg:z-10 lg:bg-bg lg:shadow-[0_-12px_0_0_var(--bg),0_16px_0_0_var(--bg)]">
-      <div id="calc-total" className="panel scroll-mt-[calc(var(--nav-h)+16px)] bg-dark p-6 text-white md:p-8">
+      {/* only the rounded panel itself sticks — no painted box around it */}
+      <div className="lg:sticky lg:top-[var(--calc-top)] lg:z-10 lg:rounded-[var(--radius-xl)]">
+      <div id="calc-total" className="panel @container scroll-mt-[calc(var(--nav-h)+16px)] bg-dark p-6 text-white md:p-8">
         <p className="m-0 text-sm font-semibold text-white/70">{t("tools.calc.total")}</p>
-        <p className="num m-0 mt-2 text-[clamp(2.2rem,5vw,3.4rem)] text-lime">{m(r.totalExtraCost)}</p>
-        {sumStep ? <p className="m-0 mt-2 text-sm text-white/70 tabular-nums">{sumStep}</p> : null}
+        <p className="num m-0 mt-2 min-w-0 text-[clamp(1.6rem,11cqi,3.4rem)] text-lime [overflow-wrap:anywhere]">{m(r.totalExtraCost)}</p>
+        {sumStep ? <p className="m-0 mt-2 text-sm text-white/70 tabular-nums [overflow-wrap:anywhere]">{sumStep}</p> : null}
         <hr className="my-5 border-0 border-t border-white/15" />
         <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <span className="font-semibold">{t("tools.calc.balanceAfter")}</span>
-          <span className="num text-2xl">{m(r.balanceAfterCosts)}</span>
+          <span className="font-semibold">{short ? t("tools.calc.shortAfter") : t("tools.calc.balanceAfter")}</span>
+          <span className={cx("num min-w-0 text-2xl [overflow-wrap:anywhere]", short && "text-red")}>{m(short ? -r.balanceAfterCosts : r.balanceAfterCosts)}</span>
         </div>
-        {balanceStep ? <p className="m-0 mt-2 text-sm text-white/70 tabular-nums">{balanceStep}</p> : null}
+        {balanceStep ? <p className="m-0 mt-2 text-sm text-white/70 tabular-nums [overflow-wrap:anywhere]">{balanceStep}</p> : null}
         <p className="m-0 mt-4 text-xs text-white/60">{t("tools.calc.assumptions", { basis: input.basis })}</p>
       </div>
       </div>
@@ -514,7 +627,9 @@ export function DelayResults({
         </div>
         {r.bridgeLoan ? (
           <p className="m-0 text-sm text-ink-2">
-            {t("tools.calc.bridgeExplain", { amount: m(r.bridgeLoan.amount), days: r.bridgeLoan.days, n: delay, end: m(r.onTime.endBalance) })}
+            {periods.length > 1
+              ? t("tools.calc.bridgeExplainParts", { parts: bridgeParts, n: delay, end: m(r.onTime.endBalance) })
+              : t("tools.calc.bridgeExplain", { amount: m(r.bridgeLoan.amount), days: r.bridgeLoan.days, n: delay, end: m(r.onTime.endBalance) })}
           </p>
         ) : (
           <p className="m-0 text-sm text-ink-2">{t("tools.calc.sameEnd", { n: delay, end: m(r.onTime.endBalance) })}</p>
@@ -546,7 +661,7 @@ export function DelayResults({
           ) : null}
           {r.bridgeLoan ? (
             <CostLine
-              label={t("tools.calc.lineBridge", { amount: m(r.bridgeLoan.amount), days: r.bridgeLoan.days })}
+              label={periods.length > 1 ? t("tools.calc.lineBridgeParts", { parts: bridgeParts }) : t("tools.calc.lineBridge", { amount: m(r.bridgeLoan.amount), days: r.bridgeLoan.days })}
               formula={bridgeSteps.join("\n") || null}
               amount={m(r.bridgeLoan.interest)}
             />
@@ -578,7 +693,7 @@ export function tidyFormula(s: string): string {
 function mergeBridgeSteps(
   lines: string[],
   input: DelayScenarioInput,
-  r: DelayScenarioResult,
+  r: DelayScenarioOutcome,
   m: (n: number | null | undefined) => string,
 ): string[] {
   if (lines.length < 2 || !r.bridgeLoan) return lines;

@@ -18,7 +18,7 @@ export interface FieldProps {
   label: ReactNode;
   /** Small gray text on the right of the label (e.g. "необязательно"). */
   aside?: ReactNode;
-  /** Help text under the control. */
+  /** Help text under the control; replaced by the error while there is one (never both: they often say the same). */
   hint?: ReactNode;
   /** Error text under the control; also sets aria-invalid on the child control. */
   error?: ReactNode;
@@ -36,7 +36,9 @@ export interface FieldProps {
 export function Field({ label, aside, hint, error, id, className, children }: FieldProps) {
   const auto = useId();
   const cid = id ?? `f${auto.replace(/[:«»]/g, "")}`;
-  const hintId = hint ? `${cid}-hint` : undefined;
+  // the error takes the hint's place: one message under the field, and the control is described by the error alone
+  const showHint = !!hint && !error;
+  const hintId = showHint ? `${cid}-hint` : undefined;
   const errId = error ? `${cid}-err` : undefined;
   const describedBy = [hintId, errId].filter(Boolean).join(" ") || undefined;
   const control = isValidElement(children)
@@ -53,7 +55,7 @@ export function Field({ label, aside, hint, error, id, className, children }: Fi
         {aside ? <span className="field-hint">{aside}</span> : null}
       </label>
       {control}
-      {hint ? (
+      {showHint ? (
         <span id={hintId} className="field-hint">
           {hint}
         </span>

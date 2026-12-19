@@ -9,6 +9,7 @@ import { Icon } from "@/components/ui/Icon";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Spinner";
 import { Tabs, type TabItem } from "@/components/ui/Tabs";
+import { shippingDocCount } from "@/components/tools/format";
 import { useToast } from "@/components/ui/Toast";
 import { tashkentToday } from "@/components/ui/utils";
 import { RequireAuth } from "@/components/shell/RequireAuth";
@@ -168,7 +169,8 @@ function Workspace() {
 
   const base = `/deals/${encodeURIComponent(dealId)}`;
   const openCount = detail.latestRun?.result ? detail.latestRun.result.summary.discrepancy + detail.latestRun.result.summary.needs_review : undefined;
-  const docKeys = new Set(detail.documents.map((d) => d.documentKey)).size;
+  // shipping documents only (the LC is the basis, not a document to present): the same count as the tool tabs, chat and /deals
+  const docKeys = shippingDocCount(detail.documents);
   const items: TabItem[] = [
     { id: "overview", label: t("deal.tab.overview") },
     { id: "documents", label: t("deal.tab.documents"), count: docKeys || undefined },
@@ -202,7 +204,16 @@ function Workspace() {
       {/* one header on every tab (the tool tabs use the same frame size) — the page does not jump between tabs */}
       <DealHeader detail={detail} primary={primary} onChanged={() => void reload()} />
       <div ref={subbarRef} className="sticky-subbar no-print mb-4 md:mb-6">
-        <Tabs label={t("deal.tabs.label")} items={items} value={tab} idPrefix="deal" onChange={(id) => parseTab(id) === id && setTab(id as DealTab)} />
+        {/* phones: tighter segments and no document count, so «Сверка» with its open-findings badge fits on the
+            first screen next to the active tab (the document count is on the «Документы» tab itself) */}
+        <Tabs
+          label={t("deal.tabs.label")}
+          items={items}
+          value={tab}
+          idPrefix="deal"
+          className="max-sm:[&_#deal-tab-documents_.tab-count]:hidden max-sm:[&_.tab]:gap-1.5 max-sm:[&_.tab]:px-2.5"
+          onChange={(id) => parseTab(id) === id && setTab(id as DealTab)}
+        />
       </div>
       {detail.lc ? <LangNotice dealId={dealId} dealLang={detail.deal.reportLanguage} onChanged={() => void reload()} /> : null}
 

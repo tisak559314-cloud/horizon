@@ -5,7 +5,7 @@ import { countdownTone, daysBetween, fileMatchesAccept, fileSize, initials, noBr
 import { common } from "@/lib/i18n/dict/common";
 import { shell } from "@/lib/i18n/dict/shell";
 import { dictionaries } from "@/lib/i18n/dict";
-import { translate } from "@/lib/i18n";
+import { fmtDate, translate } from "@/lib/i18n";
 import { SHIPPING_DOC_TYPES } from "@/lib/types";
 import { dayBucket, parseDeadlineNotice, sortDealsByDeadline, tashkentParts, upcomingDeadlines } from "@/components/shell/format";
 import { notificationHref } from "@/components/shell/NotificationsProvider";
@@ -132,8 +132,8 @@ describe("i18n dictionaries (common + shell)", () => {
   it("every literal t(\"key\") in shell-owned files exists in all three languages", () => {
     const root = path.resolve(__dirname, "../..");
     const files = [
-      "app/page.tsx", "app/(auth)/AuthFrame.tsx", "app/(auth)/login/page.tsx", "app/(auth)/register/page.tsx",
-      "app/deals/page.tsx", "app/deals/new/NewDealForm.tsx", "app/notifications/page.tsx", "app/settings/page.tsx",
+      "app/page.tsx", "app/(auth)/AuthFrame.tsx", "app/(auth)/login/LoginForm.tsx", "app/(auth)/register/RegisterForm.tsx",
+      "app/deals/DealsList.tsx", "app/deals/new/NewDealForm.tsx", "app/notifications/page.tsx", "app/settings/page.tsx",
       ...fs.readdirSync(path.join(root, "components/ui")).filter((f) => f.endsWith(".tsx")).map((f) => `components/ui/${f}`),
       ...fs.readdirSync(path.join(root, "components/shell")).filter((f) => /\.tsx?$/.test(f)).map((f) => `components/shell/${f}`),
     ];
@@ -197,10 +197,32 @@ describe("UI kit renders (SSR smoke)", () => {
   });
 });
 
+describe("fmtDate (DD-4)", () => {
+  it("formats real dates and datetimes, shows «—» for an impossible stored date", () => {
+    expect(fmtDate("2026-11-20")).toBe("20.11.2026");
+    expect(fmtDate("2026-11-20T10:00:00Z")).toBe("20.11.2026");
+    expect(fmtDate("2026-02-31")).toBe("—");
+    expect(fmtDate("9999-99-99")).toBe("—");
+    expect(fmtDate(null)).toBe("—");
+  });
+});
+
 describe("deadline notice parsing", () => {
   it("reads task, date, deal and the prepare list from a ru reminder", () => {
     const n = { kind: "deadline", title: "Осталось 10 дней · LC-2026-001", body: "Осталось 10 дней до «Получить накладную CMR» (29.12.2026). Подготовьте: Накладная CMR." };
-    expect(parseDeadlineNotice(n)).toEqual({ task: "Получить накладную CMR", date: "2026-12-29", ref: "LC-2026-001", prep: "Накладная CMR" });
+    expect(parseDeadlineNotice(n)).toEqual({ task: "Получить накладную CMR", date: "2026-12-29", ref: "LC-2026-001", prep: "Накладная CMR", count: null });
+  });
+  it("reads the count of a per-deal overdue summary (no task id)", () => {
+    const n = {
+      kind: "overdue",
+      taskId: null,
+      title: "Просрочено: 3 · LC-2026-001",
+      body: "Просрочено 3 задач. Самая давняя — «Получить сертификат», срок 01.12.2026 (18 дн. назад). Подготовьте: Сертификат.",
+    };
+    expect(parseDeadlineNotice(n)).toEqual({ task: "Получить сертификат", date: "2026-12-01", ref: "LC-2026-001", prep: "Сертификат", count: 3 });
+    expect(parseDeadlineNotice({ ...n, title: "Overdue: 12 · Deal" })?.count).toBe(12);
+    // a one-task overdue reminder has a task id and no count
+    expect(parseDeadlineNotice({ ...n, taskId: "t1" })?.count).toBeNull();
   });
   it("handles today / overdue / en and uz wording", () => {
     expect(parseDeadlineNotice({ kind: "deadline", title: "Сегодня срок · LC-1", body: "Сегодня последний день: «Отгрузка» (19.12.2026)." })).toMatchObject({ task: "Отгрузка", date: "2026-12-19", prep: null });

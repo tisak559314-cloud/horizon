@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/Button";
  * the form on the right — both top-aligned; the panel has the same fixed rhythm (title, steps, report) on both pages.
  * Phones: the form alone, right under the logo. The demo entry is the same white button under «или» on both pages.
  */
-export function AuthFrame({ title, children, footer }: { title: string; children: ReactNode; footer: ReactNode }) {
+export function AuthFrame({ title, lead, children, footer }: { title: string; lead?: string; children: ReactNode; footer: ReactNode }) {
   const t = useT();
   return (
     <div className="relative min-h-dvh">
@@ -42,7 +42,8 @@ export function AuthFrame({ title, children, footer }: { title: string; children
         </aside>
         <div className="grid content-start justify-items-center">
           <div className="card w-full max-w-[480px]">
-            <h1 className="h2 mb-6">{title}</h1>
+            <h1 className={lead ? "h2 mb-2" : "h2 mb-6"}>{title}</h1>
+            {lead ? <p className="mb-6 mt-0 text-ink-2">{lead}</p> : null}
             {children}
           </div>
           <div className="mt-4 text-center text-[0.95rem]">{footer}</div>
@@ -50,6 +51,15 @@ export function AuthFrame({ title, children, footer }: { title: string; children
       </div>
     </div>
   );
+}
+
+/**
+ * After a submit with mistakes: move focus to the first field marked invalid, so a keyboard user (or a phone,
+ * where the field can be off-screen) lands on what to fix. Runs after React has committed the errors (a macrotask
+ * after the submit event, which React flushes synchronously).
+ */
+export function focusFirstInvalid(form: HTMLFormElement | null) {
+  setTimeout(() => form?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), 0);
 }
 
 /** «или» + white «Войти в демо» + one line about the demo — identical on /login and /register. */

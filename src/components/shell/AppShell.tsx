@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api-client";
-import { useT } from "@/lib/i18n";
+import { useI18n, useT } from "@/lib/i18n";
 import type { Lang, UserSettings } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { Icon, type IconName } from "@/components/ui/Icon";
@@ -15,6 +15,7 @@ import { useAuth } from "./AuthProvider";
 import { NotificationBell } from "./NotificationBell";
 import { UserMenu } from "./UserMenu";
 import { useStartDemo } from "./useStartDemo";
+import { retitle } from "./titles";
 
 interface NavItem {
   href: string;
@@ -79,14 +80,18 @@ export function AppShell({ children, sessionHint = false }: { children: ReactNod
 
   if (CHROMELESS.includes(pathname)) {
     return (
-      <main id="main" className="app-main">
-        {children}
-      </main>
+      <>
+        <TitleSync />
+        <main id="main" className="app-main">
+          {children}
+        </main>
+      </>
     );
   }
 
   return (
     <>
+      <TitleSync />
       <a href="#main" className="skip-link">
         {t("nav.skip")}
       </a>
@@ -147,6 +152,19 @@ export function AppShell({ children, sessionHint = false }: { children: ReactNod
   );
 }
 
+/**
+ * The language switch does not reload the page, so the tab title the server rendered (in the old language) is
+ * translated in place. The next navigation brings a server title in the new language (the cookie is already set).
+ */
+function TitleSync() {
+  const { lang } = useI18n();
+  useEffect(() => {
+    const next = retitle(document.title, lang);
+    if (next && next !== document.title) document.title = next;
+  }, [lang]);
+  return null;
+}
+
 /** Language switch that also saves the choice to the user's settings when logged in. */
 function ShellLang() {
   const { status, setSettings } = useAuth();
@@ -162,30 +180,37 @@ function ShellLang() {
   return <LangSwitch onChange={(l) => void persist(l)} />;
 }
 
+/** Public pages with no black action of their own: there «Войти» is the page's main action and stays black. */
+const LOGIN_IS_MAIN = ["/rules", "/calculator"];
+
 /**
  * Logged-out actions: «Демо» and «Войти» — always the rightmost item. On phones (≤480px) the bar keeps logo, language
  * (flag + code) and «Войти» only: an unlabeled icon was unclear, and the demo is one tap away in the hero and on /login.
+ * On the landing the hero already has the demo link, so the bar does not repeat it.
  */
 function AnonActions() {
   const t = useT();
   const pathname = usePathname() || "/";
   const { start, busy } = useStartDemo();
-  const next = pathname === "/" ? "/deals" : pathname;
+  // from the landing the visitor simply logs in (→ /deals); from a public page they come back to it
+  const loginHref = pathname === "/" ? "/login" : `/login?next=${encodeURIComponent(pathname)}`;
   return (
     <>
-      <Button
-        size="s"
-        variant="white"
-        icon="sparkle"
-        className="hide-480"
-        loading={busy === "check"}
-        disabled={busy !== null}
-        onClick={() => void start("check")}
-      >
-        {t("nav.demo")}
-      </Button>
-      {/* on the landing the hero owns the one black action; «Войти» steps back to an outlined pill there */}
-      <Button size="s" variant={pathname === "/" ? "white" : "dark"} href={`/login?next=${encodeURIComponent(next)}`}>
+      {pathname !== "/" && (
+        <Button
+          size="s"
+          variant="white"
+          icon="sparkle"
+          className="hide-480"
+          loading={busy === "check"}
+          disabled={busy !== null}
+          onClick={() => void start("check")}
+        >
+          {t("nav.demo")}
+        </Button>
+      )}
+      {/* one black action per screen: the landing, 404 and error pages have their own, so «Войти» is an outlined pill there */}
+      <Button size="s" variant={LOGIN_IS_MAIN.includes(pathname) ? "dark" : "white"} href={loginHref}>
         {t("nav.login")}
       </Button>
     </>

@@ -3,7 +3,7 @@ import Decimal from "decimal.js";
 import type { FieldKey, Finding, FindingRef } from "../../types";
 import { currencyCode } from "../normalize";
 import {
-  type Ctx, type DocInput, type Read, docLabel, docsOf, factRef, fieldReview, findFact, itemKeys, lcRef, mk, readNum, readText,
+  type Ctx, type DocInput, type Read, docLabel, docsOf, factRef, fieldReview, findFact, itemKeys, lcRef, mk, notOnDocument, readNum, readText,
 } from "../context";
 import { fmtMoney, fmtNum, pick, T } from "../messages";
 
@@ -77,7 +77,7 @@ export function rule07(ctx: Ctx): Finding[] {
     for (const [field, set] of [["discount_amount", (v: number) => (discount = new Decimal(v))], ["charges_amount", (v: number) => (charges = new Decimal(v))]] as const) {
       const r = readNum(inv, field);
       if (r.ok) set(r.value);
-      else if (r.reason !== "absent") {
+      else if (!notOnDocument(r)) {
         failed = fail(r, field);
         break;
       }

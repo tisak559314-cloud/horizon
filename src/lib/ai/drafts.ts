@@ -8,7 +8,7 @@ import type { DocType, DraftDocType, DraftDocument, DraftInput, DraftLine, Extra
 import { aiEnabled, aiParse, UNTRUSTED_DATA_RULES } from "./client";
 import { DraftNotesSchema } from "./schemas";
 import { docTypeName } from "./summary";
-import { fmtDocDate, fmtInt, fmtMoney, isIsoDate, L, makeFact, readCurrency } from "./util";
+import { fmtDateRu, fmtDocDate, fmtInt, fmtMoney, isIsoDate, isoDatesToDmy, L, makeFact, readCurrency } from "./util";
 
 /** Printed header labels (English — documents are presented to the bank in English). Also used by draftToFacts. */
 export const DRAFT_LABELS = {
@@ -331,8 +331,8 @@ export async function buildDraft(opts: { docType: DraftDocType; terms: LcTerms; 
     goods: opts.terms.goodsDescription,
     requiredDocuments: opts.terms.requiredDocuments.map((d) => d.description),
     additionalConditions: opts.terms.additionalConditions.map((c) => c.text),
-    latestShipmentDate: opts.terms.latestShipmentDate,
-    expiryDate: opts.terms.expiryDate,
+    latestShipmentDate: fmtDateRu(opts.terms.latestShipmentDate),
+    expiryDate: fmtDateRu(opts.terms.expiryDate),
   };
   const r = await aiParse({
     schema: DraftNotesSchema,
@@ -340,6 +340,7 @@ export async function buildDraft(opts: { docType: DraftDocType; terms: LcTerms; 
       "You review a draft trade document assembled by code against the wording of a documentary credit.",
       `Write up to 4 short notes in ${langName} for the exporter: what in the LC wording this document must still satisfy or what to double-check (signatures, number of originals, references, wording that must match the LC exactly).`,
       "Do NOT restate notes that already exist. Do NOT propose different numbers, amounts or dates and do not recalculate anything. Do not invent requirements absent from the LC.",
+      "Write dates as DD.MM.YYYY, exactly as given.",
       "",
       UNTRUSTED_DATA_RULES,
     ].join("\n"),
@@ -349,7 +350,8 @@ export async function buildDraft(opts: { docType: DraftDocType; terms: LcTerms; 
     maxTokens: 4000,
   });
   if (!r.data || !r.data.notes.length) return draft;
-  return { ...draft, notes: [...draft.notes, ...r.data.notes.slice(0, 4).map((s) => s.trim()).filter(Boolean)], generatedBy: "ai" };
+  const notes = r.data.notes.slice(0, 4).map((s) => isoDatesToDmy(s.trim())).filter(Boolean);
+  return { ...draft, notes: [...draft.notes, ...notes], generatedBy: "ai" };
 }
 
 /* ───────────────────────── draft → facts (for engine pre-check / attach) ───────────────────────── */

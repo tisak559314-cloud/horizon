@@ -14,8 +14,10 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Skeleton, Spinner } from "@/components/ui/Spinner";
 import { cx } from "@/components/ui/utils";
 import { RequireAuth } from "@/components/shell/RequireAuth";
+import { Amendments } from "@/components/deal/Amendments";
 import { factFlagKey, FactsPanel, type FactFlags } from "@/components/deal/FactsPanel";
-import { isOpen, sortFindings } from "@/components/deal/helpers";
+import { extractionWarning, isOpen, sortFindings } from "@/components/deal/helpers";
+import { LcTermsCard } from "@/components/deal/LcTermsCard";
 import { UploadPanel } from "@/components/deal/UploadPanel";
 import { errText, useFocusFirstField } from "@/components/deal/useDeal";
 
@@ -72,20 +74,22 @@ function Viewer() {
   const [newVersion, setNewVersion] = useState(false);
   const router = useRouter();
   useFocusFirstField(newVersion);
-  useEffect(() => {
-    let alive = true;
-    api<DealDetail>(`/api/deals/${encodeURIComponent(dealId)}`).then(
-      (d) => {
-        if (!alive) return;
-        const res = d.latestRun?.status === "done" ? d.latestRun.result : null;
-        const map: FactFlags = new Map();
-        const openList = sortFindings(res?.findings ?? []).filter(isOpen);
-        setOpenHere(
-          openList.filter((f) =>
-            (f.affectedDocumentVersionIds.length ? f.affectedDocumentVersionIds : f.refs.map((r) => r.documentVersionId)).includes(versionId),
-          ).length,
-        );
-        openList.forEach((f, i) => {
+  /** the deal: findings for the flags, and for an LC / amendment the terms read from it (they live in the LC record) */
+  const [detail, setDetail] = useState<DealDetail | null>(null);
+  const loadDetail = useCallback(
+    () =>
+      api<DealDetail>(`/api/deals/${encodeURIComponent(dealId)}`).then(
+        (d) => {
+          setDetail(d);
+          const res = d.latestRun?.status === "done" ? d.latestRun.result : null;
+          const map: FactFlags = new Map();
+          const openList = sortFindings(res?.findings ?? []).filter(isOpen);
+          setOpenHere(
+            openList.filter((f) =>
+              (f.affectedDocumentVersionIds.length ? f.affectedDocumentVersionIds : f.refs.map((r) => r.documentVersionId)).includes(versionId),
+            ).length,
+          );
+          openList.forEach((f, i) => {
             for (const r of f.refs) {
               if (r.documentVersionId !== versionId || !r.field) continue;
               const k = factFlagKey(r.field, r.itemKey);
@@ -96,14 +100,15 @@ function Viewer() {
                 });
             }
           });
-        setFlags(map);
-      },
-      () => undefined,
-    );
-    return () => {
-      alive = false;
-    };
-  }, [dealId, versionId]);
+          setFlags(map);
+        },
+        () => undefined,
+      ),
+    [dealId, versionId],
+  );
+  useEffect(() => {
+    void loadDetail();
+  }, [loadDetail]);
 
   // keep polling while the document is still being read
   const processing =
@@ -112,8 +117,12 @@ function Viewer() {
   useEffect(() => {
     if (!processing) return;
     const id = window.setInterval(() => void load(), 2500);
-    return () => window.clearInterval(id);
-  }, [processing, load]);
+    return () => {
+      window.clearInterval(id);
+      // reading finished (or the page left): the LC terms / amendment now exist in the deal
+      void loadDetail();
+    };
+  }, [processing, load, loadDetail]);
 
   // phones: one pane at a time — the data to confirm or the original — switched at the top
   const [pane, setPane] = useState<"facts" | "original">("facts");
@@ -163,6 +172,12 @@ function Viewer() {
 
   const doc = data.document;
   const fileUrl = `/api/documents/${encodeURIComponent(doc.id)}/file`;
+  const warning = extractionWarning(doc, detail?.ai.enabled ?? false, t);
+  // an LC / amendment has no document facts: its terms live in the LC record — show them, not «не распознаны»
+  const isLcDoc = doc.docType === "LC" || doc.docType === "LC_AMENDMENT";
+  const lcHere = doc.docType === "LC" && detail?.lc && detail.lc.documentVersionId === doc.id ? detail.lc : null;
+  const amendHere = doc.docType === "LC_AMENDMENT" ? (detail?.amendments.find((a) => a.documentVersionId === doc.id) ?? null) : null;
+  const acceptedAmendments = detail?.amendments.filter((a) => a.status === "accepted").length ?? 0;
 
   return (
     <div className="page pb-12">
@@ -228,6 +243,13 @@ function Viewer() {
           <span>{doc.statusMessage ?? t("processing.error")}</span>
         </div>
       )}
+      {warning ? (
+        // read, but not as it should have been (e.g. the AI failed and the text layer was used): say so here
+        <div className="notice notice-warn mb-5" role="status">
+          <Icon name="alert" size={18} className="mt-0.5 flex-none" />
+          <span>{warning}</span>
+        </div>
+      ) : null}
 
       {/* phones: a two-way switch at the top — «Данные» (to confirm) or «Оригинал» (file or text) */}
       <div className="sticky-subbar -mt-1 mb-3 lg:hidden">
@@ -272,6 +294,50 @@ function Viewer() {
         >
           <Original doc={doc} fileUrl={fileUrl} text={data.text} />
         </Card>
+        {isLcDoc && (lcHere || amendHere) ? (
+          <div id="vpane-facts" className={cx("grid gap-3", pane !== "facts" && "max-lg:hidden")}>
+            {lcHere ? (
+              <>
+                {/* the terms as read from this LC (amendments are not mixed in — the original is on the left) */}
+                <LcTermsCard dealId={dealId} lc={lcHere} terms={lcHere.terms} amendments={[]} onChanged={() => void loadDetail()} />
+                {acceptedAmendments > 0 ? (
+                  <p className="m-0 flex items-start gap-2 px-1 text-[0.85rem] text-ink-3">
+                    <Icon name="info" size={14} className="mt-0.5 flex-none" />
+                    <span>
+                      {t("deal.viewer.lcAmended", { n: acceptedAmendments })}{" "}
+                      <a className="font-semibold text-blue hover:underline" href={`/deals/${encodeURIComponent(dealId)}`}>
+                        {t("deal.viewer.lcOpenOverview")}
+                      </a>
+                    </span>
+                  </p>
+                ) : null}
+              </>
+            ) : amendHere ? (
+              <Amendments amendments={[amendHere]} onChanged={() => void loadDetail()} />
+            ) : null}
+          </div>
+        ) : isLcDoc ? (
+          <Card as="section" id="vpane-facts" aria-labelledby="facts-h" className={cx(pane !== "facts" && "max-lg:hidden")}>
+            <h2 id="facts-h" className="h3">
+              {t("deal.terms.title")}
+            </h2>
+            {processing || !detail ? (
+              <div className="mt-4 grid gap-2" aria-hidden="true">
+                {[0, 1, 2, 3].map((i) => (
+                  <Skeleton key={i} h={44} className="rounded-[0.75rem]" />
+                ))}
+              </div>
+            ) : (
+              // an older LC version (its terms were replaced by a newer one) or nothing could be read
+              <p className="mt-2 mb-0 text-[0.92rem] text-ink-2">
+                {doc.superseded ? t("deal.viewer.lcOld") : t("deal.viewer.lcElsewhere")}{" "}
+                <a className="font-semibold text-blue hover:underline" href={`/deals/${encodeURIComponent(dealId)}`}>
+                  {t("deal.viewer.lcOpenOverview")}
+                </a>
+              </p>
+            )}
+          </Card>
+        ) : (
         <Card as="section" id="vpane-facts" aria-labelledby="facts-h" className={cx(pane !== "facts" && "max-lg:hidden")}>
           <h2 id="facts-h" className="h3">
             {t("deal.viewer.facts")}
@@ -311,6 +377,7 @@ function Viewer() {
             {t("deal.viewer.wrongDoc")}
           </p>
         </Card>
+        )}
       </div>
 
       <Modal

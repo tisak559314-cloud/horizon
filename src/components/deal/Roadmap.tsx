@@ -57,6 +57,8 @@ export function Roadmap({
     from !== lang && task.source === "rules" && FIXED_TITLE_KINDS.has(task.kind) ? t(`deal.task.title.${task.kind}`) : task.title;
   const toast = useToast();
   const [adding, setAdding] = useState(false);
+  /** the user's own task being edited (title, date, responsible — or deleted) */
+  const [editing, setEditing] = useState<RoadmapTask | null>(null);
   const [regen, setRegen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const sorted = sortTasks(tasks);
@@ -105,6 +107,20 @@ export function Roadmap({
       </label>
     );
   };
+
+  /** Pencil on the user's own tasks only: engine tasks come from the LC and are fixed through the LC terms. */
+  const editButton = (task: RoadmapTask) =>
+    task.source === "user" ? (
+      <button
+        type="button"
+        onClick={() => setEditing(task)}
+        className="-my-2 -mr-2 ml-auto grid h-10 w-10 flex-none place-items-center rounded-full text-ink-3 hover:bg-bg-2 hover:text-ink"
+        aria-label={t("deal.roadmap.editAria", { title: task.title })}
+        title={t("deal.roadmap.edit")}
+      >
+        <Icon name="edit" size={16} />
+      </button>
+    ) : null;
 
   const toggle = async (task: RoadmapTask) => {
     const status: TaskStatus = task.status === "done" ? "todo" : "done";
@@ -246,6 +262,7 @@ export function Roadmap({
                             className="mt-[3px] flex-none text-ink-3"
                           />
                         ) : null}
+                        {editButton(task)}
                       </span>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         {task.dueDate ? (
@@ -331,6 +348,7 @@ export function Roadmap({
                     {task.dueDate ? (
                       <span className="flex-none text-[0.8rem] text-ink-3 tabular-nums">{fmtDate(task.dueDate)}</span>
                     ) : null}
+                    {task.source === "user" ? <span className="flex-none pr-2">{editButton(task)}</span> : null}
                   </li>
                 ))}
               </ul>
@@ -339,26 +357,39 @@ export function Roadmap({
         </>
       )}
 
-      <AddTaskModal
+      <TaskModal
         open={adding}
         onClose={() => setAdding(false)}
         dealId={dealId}
-        onAdded={onChanged}
+        onDone={onChanged}
+      />
+      <TaskModal
+        open={editing !== null}
+        task={editing}
+        onClose={() => setEditing(null)}
+        dealId={dealId}
+        onDone={onChanged}
       />
     </Card>
   );
 }
 
-function AddTaskModal({
+/**
+ * New task, or (with `task`) one of the user's own tasks: title, date, responsible — and «Удалить».
+ * Deleting asks once more in place: the second press of the same button deletes.
+ */
+function TaskModal({
   open,
+  task = null,
   onClose,
   dealId,
-  onAdded,
+  onDone,
 }: {
   open: boolean;
+  task?: RoadmapTask | null;
   onClose: () => void;
   dealId: string;
-  onAdded: () => void;
+  onDone: () => void;
 }) {
   const t = useT();
   const toast = useToast();
@@ -366,29 +397,72 @@ function AddTaskModal({
   const [due, setDue] = useState("");
   const [resp, setResp] = useState<Responsible | "">("");
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  // the form starts from the task each time the modal opens (empty for a new task)
+  const [shownFor, setShownFor] = useState<string | null>(null);
+  const key = open ? (task?.id ?? "new") : null;
+  if (key !== shownFor) {
+    setShownFor(key);
+    if (key) {
+      setTitle(task?.title ?? "");
+      setDue(task?.dueDate ?? "");
+      setResp(task?.responsible ?? "");
+      setConfirmDelete(false);
+    }
+  }
   useFocusFirstField(open);
   const badDue = due !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(due);
+  const editing = task !== null;
+  const unchanged =
+    editing && title.trim() === task.title && (due || null) === task.dueDate && (resp || null) === task.responsible;
 
-  const add = async () => {
-    if (!title.trim() || badDue) return;
+  const save = async () => {
+    if (!title.trim() || badDue || unchanged) return;
     setBusy(true);
     try {
-      await api(`/api/deals/${encodeURIComponent(dealId)}/tasks`, {
-        method: "POST",
-        body: {
-          title: title.trim(),
-          dueDate: due || null,
-          responsible: resp || null,
-        },
-      });
-      toast.success(t("deal.roadmap.added"));
-      setTitle("");
-      setDue("");
-      setResp("");
+      if (editing) {
+        await api(`/api/tasks/${encodeURIComponent(task.id)}`, {
+          method: "PATCH",
+          body: { title: title.trim(), dueDate: due || null, responsible: resp || null },
+        });
+        toast.success(t("deal.roadmap.saved"));
+      } else {
+        await api(`/api/deals/${encodeURIComponent(dealId)}/tasks`, {
+          method: "POST",
+          body: {
+            title: title.trim(),
+            dueDate: due || null,
+            responsible: resp || null,
+          },
+        });
+        toast.success(t("deal.roadmap.added"));
+        setTitle("");
+        setDue("");
+        setResp("");
+      }
       onClose();
-      onAdded();
+      onDone();
     } catch (e) {
-      toast.error(t("common.error"), errText(e, ""));
+      toast.error(t("common.error"), taskErr(e, t));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!task) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    setBusy(true);
+    try {
+      await api(`/api/tasks/${encodeURIComponent(task.id)}`, { method: "DELETE" });
+      toast.success(t("deal.roadmap.deleted"));
+      onClose();
+      onDone();
+    } catch (e) {
+      toast.error(t("common.error"), taskErr(e, t));
     } finally {
       setBusy(false);
     }
@@ -398,21 +472,31 @@ function AddTaskModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={t("deal.roadmap.addTitle")}
+      title={editing ? t("deal.roadmap.editTitle") : t("deal.roadmap.addTitle")}
       footer={
         <>
-          {!title.trim() ? (
+          {editing ? (
+            <Button
+              variant="ghost"
+              icon="trash"
+              disabled={busy}
+              onClick={() => void remove()}
+              className="mr-auto text-red-ink"
+            >
+              {confirmDelete ? t("deal.roadmap.deleteConfirm") : t("btn.delete")}
+            </Button>
+          ) : !title.trim() ? (
             <span className="mr-auto self-center text-[0.8rem] text-ink-3">{t("deal.roadmap.needTitle")}</span>
           ) : null}
           <Button onClick={onClose}>{t("btn.cancel")}</Button>
           <Button
             variant="dark"
-            icon="plus"
+            icon={editing ? "check" : "plus"}
             loading={busy}
-            disabled={!title.trim() || badDue}
-            onClick={() => void add()}
+            disabled={!title.trim() || badDue || unchanged}
+            onClick={() => void save()}
           >
-            {t("btn.add")}
+            {editing ? t("btn.save") : t("btn.add")}
           </Button>
         </>
       }
@@ -421,7 +505,7 @@ function AddTaskModal({
         className="grid gap-4"
         onSubmit={(e) => {
           e.preventDefault();
-          void add();
+          void save();
         }}
       >
         <Field label={t("deal.roadmap.taskTitle")}>
@@ -461,4 +545,10 @@ function AddTaskModal({
       </form>
     </Modal>
   );
+}
+
+/** Server refusals about tasks in the interface language (engine tasks cannot be renamed, moved or deleted). */
+function taskErr(e: unknown, t: (k: string) => string): string {
+  if (e instanceof ApiClientError && e.code === "engine_task") return t("deal.roadmap.engineTask");
+  return errText(e, "");
 }

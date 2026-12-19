@@ -7,7 +7,7 @@ import type { DocType, ExtractedFact, FieldKey, LcAmendment, LcTerms, Lang, Sour
 import { aiEnabled, aiParse, UNTRUSTED_DATA_RULES } from "./client";
 import { fileToContent } from "./content";
 import { emptyTerms, guessDocType, mapRequiredDocType, parseAmendmentText, parseDocumentText, parseLcText } from "./heuristics";
-import { AmendmentSchema, ClassifySchema, factsSchema, LcSchema, type FactsAi, type LcAi } from "./schemas";
+import { amendmentWireToAi, AmendmentWireSchema, ClassifySchema, factsSchema, lcWireToAi, LcWireSchema, type FactsAi, type LcAi } from "./schemas";
 import { extractText, fileKind } from "./text";
 import type { FileInput } from "./types";
 import {
@@ -146,9 +146,9 @@ export async function extractLcTerms(file: FileInput, lang: Lang): Promise<{ ter
       pages,
     );
     if (content) {
-      const r = await aiParse({ schema: LcSchema, system: EXTRACTION_RULES, content, effort: "high", lang });
+      const r = await aiParse({ schema: LcWireSchema, system: EXTRACTION_RULES, content, effort: "high", lang });
       if (r.data) {
-        const terms = aiLcToTerms(r.data, lang, warnings);
+        const terms = aiLcToTerms(lcWireToAi(r.data), lang, warnings);
         if (textResult) {
           for (const f of LC_FIELDS_COMPARED) {
             const a = terms[f];
@@ -194,8 +194,9 @@ export async function extractAmendment(
   file: FileInput,
   base: LcTerms,
   lang: Lang,
-): Promise<{ number: number | null; date: string | null; text: string; changes: LcAmendment["changes"]; extractor: "ai" | "text" }> {
+): Promise<{ number: number | null; date: string | null; text: string; changes: LcAmendment["changes"]; extractor: "ai" | "text"; warnings: string[] }> {
   const { pages, hasTextLayer } = await extractText(file);
+  const warnings: string[] = [];
   if (aiEnabled()) {
     const baseSummary = JSON.stringify({
       lcNumber: base.lcNumber, amount: base.amount, currency: base.currency, quantity: base.quantity, unitPrice: base.unitPrice,
@@ -205,36 +206,43 @@ export async function extractAmendment(
     });
     const content = await fileToContent(
       file,
-      `This is an amendment (MT707 or letter) to a documentary credit. Current terms for reference:\n<terms>${baseSummary}</terms>\nReturn ONLY the values the amendment explicitly changes in "changes" (null for everything it does not change). Do not apply the amendment, do not decide whether it is accepted.`,
+      `This is an amendment (MT707 or letter) to a documentary credit. Current terms for reference:\n<terms>${baseSummary}</terms>\nReturn ONLY the values the amendment explicitly changes in "changes"; for everything it does not change use "" (text), -1 (numbers) or "unchanged". Do not apply the amendment, do not decide whether it is accepted.`,
       pages,
     );
     if (content) {
-      const r = await aiParse({ schema: AmendmentSchema, system: EXTRACTION_RULES, content, effort: "high", lang });
+      const r = await aiParse({ schema: AmendmentWireSchema, system: EXTRACTION_RULES, content, effort: "high", lang });
       if (r.data) {
+        const ai = amendmentWireToAi(r.data);
         const changes: LcAmendment["changes"] = {};
-        for (const [k, v] of Object.entries(r.data.changes)) {
+        for (const [k, v] of Object.entries(ai.changes)) {
           if (v === null || v === undefined) continue;
           if ((k === "latestShipmentDate" || k === "expiryDate") && !isIsoDate(v)) continue;
           (changes as Record<string, unknown>)[k] = v;
         }
         return {
-          number: r.data.number,
-          date: isIsoDate(r.data.date) ? r.data.date : null,
-          text: r.data.text,
+          number: ai.number,
+          date: isIsoDate(ai.date) ? ai.date : null,
+          text: ai.text,
           changes,
           extractor: "ai",
+          warnings,
         };
       }
+      if (r.warning) warnings.push(r.warning);
     }
   }
-  if (!hasTextLayer) return { number: null, date: null, text: "", changes: {}, extractor: "text" };
+  if (!hasTextLayer) {
+    warnings.push(noLayerWarning(lang));
+    return { number: null, date: null, text: "", changes: {}, extractor: "text", warnings };
+  }
   const p = parseAmendmentText(pages);
-  return { number: p.number, date: p.date, text: p.text, changes: p.changes, extractor: "text" };
+  return { number: p.number, date: p.date, text: p.text, changes: p.changes, extractor: "text", warnings };
 }
 
 /* ───────────────────────── document facts ───────────────────────── */
 
 function aiFactsToExtracted(docType: DocType, ai: FactsAi): ExtractedFact[] {
+  const core = new Set<FieldKey>(CORE_FIELDS[docType] ?? []);
   const out: ExtractedFact[] = [];
   const seen = new Set<string>();
   for (const f of ai.facts) {
@@ -244,7 +252,9 @@ function aiFactsToExtracted(docType: DocType, ai: FactsAi): ExtractedFact[] {
     seen.add(key);
     const itemKey = field.startsWith("item.") ? (f.itemKey ?? "1") : null;
     if (f.status === "missing") {
-      out.push({ ...missingFact(field, "ai"), itemKey });
+      // Only core fields become an explicit "missing" fact (a gap the user must fill). An optional field that is simply
+      // not printed (CO net weight, CO LC reference, invoice discount line) is left out, so its check is not applicable.
+      if (core.has(field)) out.push({ ...missingFact(field, "ai"), itemKey });
       continue;
     }
     const base = { field, itemKey, rawText: f.rawText, page: f.page, quote: f.quote ?? f.rawText, confidence: 0.9 };
@@ -293,7 +303,6 @@ function aiFactsToExtracted(docType: DocType, ai: FactsAi): ExtractedFact[] {
     if (field === "item.pcs_per_carton") fact.unit = "PCS/CTN";
     out.push(fact);
   }
-  void docType;
   return out;
 }
 
@@ -313,7 +322,7 @@ export async function extractDocumentFacts(
         `Document type: ${docType}. Extract these fields: ${fieldList}.`,
         "Header fields have itemKey null. Line items (goods / packing table rows) use item.* fields with itemKey \"1\", \"2\"… in row order; never merge rows.",
         "Booleans (signed, stamp_present, carrier_mark_present, corrections_present) describe what is visibly on the document (signature, stamp, carrier mark, handwritten corrections).",
-        "For a field that is required for this document type but absent, return status \"missing\". For unreadable digits return status \"unreadable\" with the raw text.",
+        "For a field that is not printed on this document, return status \"missing\" (or leave it out). For unreadable digits return status \"unreadable\" with the raw text.",
       ].join("\n"),
       pages,
     );

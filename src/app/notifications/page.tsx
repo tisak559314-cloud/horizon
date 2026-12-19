@@ -331,6 +331,8 @@ function NotificationRow({ entry, showRef, onRead }: { entry: NoticeEntry<AppNot
           {dl ? (
             <>
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                {/* a per-deal summary covers several late tasks: say how many, the title is the oldest of them */}
+                {dl.count !== null && dl.count > 1 && <b className="font-semibold text-red-ink tabular-nums">{t("deals.overdue", { n: dl.count })}</b>}
                 <Countdown date={dl.date} />
                 <b className="font-semibold text-ink-2 tabular-nums">{fmtDate(dl.date)}</b>
               </span>
@@ -343,10 +345,24 @@ function NotificationRow({ entry, showRef, onRead }: { entry: NoticeEntry<AppNot
         <Icon name="arrow-right" size={18} className="notif-chev" />
       </Link>
       {unread && (
-        <button type="button" className="round-btn notif-check" aria-label={t("notifs.markRead")} title={t("notifs.markRead")} onClick={onRead}>
+        <button type="button" className="round-btn notif-check" aria-label={t("notifs.markRead")} title={t("notifs.markRead")} onClick={(e) => markAndKeepFocus(e.currentTarget, onRead)}>
           <Icon name="check" size={18} />
         </button>
       )}
     </article>
   );
+}
+
+/**
+ * «Прочитано» removes its own button, which would drop keyboard focus to <body>. Focus moves on instead: to the next
+ * row's ✓ (a run of rows is cleared by pressing Enter again), else the previous one, else this row's link.
+ */
+function markAndKeepFocus(button: HTMLElement, onRead: () => void) {
+  const checks = Array.from(document.querySelectorAll<HTMLElement>(".notif-check"));
+  const i = checks.indexOf(button);
+  const rowLink = button.closest(".notif-row")?.querySelector<HTMLElement>(".notif-main") ?? null;
+  const target = checks[i + 1] ?? checks[i - 1] ?? rowLink;
+  // the target is another row's button or this row's link — both stay mounted, so focus can move right away
+  target?.focus();
+  onRead();
 }

@@ -2,7 +2,7 @@
  * Upload with byte progress. fetch() cannot report upload progress, so this uses XMLHttpRequest
  * and keeps the same error contract as `api()` (server errors `{ error: { code, message } }` → ApiClientError).
  */
-import { ApiClientError } from "@/lib/api-client";
+import { ApiClientError, isSessionExpiry, notifySessionExpired } from "@/lib/api-client";
 
 /**
  * Files the server accepts (sniffMime in lib/server/services/documents.ts: PDF, DOCX, TXT, JPG, PNG, WEBP).
@@ -46,6 +46,7 @@ export function uploadForm<T>(url: string, body: FormData, onProgress?: (p: Uplo
         data && typeof data === "object" && "error" in data
           ? (data as { error: { code: string; message: string } }).error
           : { code: `http_${xhr.status}`, message: typeof data === "string" ? data : xhr.statusText };
+      if (isSessionExpiry(xhr.status, err.code, url)) notifySessionExpired();
       reject(new ApiClientError(xhr.status, err.code, err.message));
     };
     xhr.onerror = () => reject(new ApiClientError(0, "network", ""));

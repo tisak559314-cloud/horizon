@@ -2,7 +2,7 @@
 import type { FieldKey, Finding } from "../../types";
 import { normalizeParty, normalizeRef } from "../normalize";
 import {
-  type Ctx, type DocInput, type Sub, allRefs, docLabel, docsOf, factRef, fieldReview, findFact, joinTexts, lcRef, mk, readText, requiredDocsOf, worst,
+  type Ctx, type DocInput, type Sub, allRefs, docLabel, docsOf, factRef, fieldReview, findFact, hasFact, joinTexts, lcRef, mk, readText, requiredDocsOf, worst,
 } from "../context";
 import { fieldName, pick, T } from "../messages";
 
@@ -220,10 +220,10 @@ export function rule04(ctx: Ctx): Finding[] {
   for (const d of ctx.docs) {
     if (d.docType !== "INVOICE") {
       const rq = required.find((rd) => rd.docType === d.docType && rd.mustReference.includes("invoice_number"));
-      if (rq || findFact(d, "invoice_number_ref")) check(d, "invoice", rq?.quote ?? rq?.description ?? null);
+      if (rq || hasFact(d, "invoice_number_ref")) check(d, "invoice", rq?.quote ?? rq?.description ?? null);
     }
     const rl = required.find((rd) => rd.docType === d.docType && rd.mustReference.includes("lc_number"));
-    if (rl || findFact(d, "lc_number_ref")) check(d, "lc", rl?.quote ?? rl?.description ?? null);
+    if (rl || hasFact(d, "lc_number_ref")) check(d, "lc", rl?.quote ?? rl?.description ?? null);
   }
 
   if (!out.length) {

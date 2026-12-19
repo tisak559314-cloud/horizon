@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isPlausibleIso, MAX_DATE_YEAR, MIN_DATE_YEAR } from "@/lib/engine/dates";
 import type { LcTerms } from "@/lib/types";
 
 export const LangZ = z.enum(["ru", "uz", "en"]);
@@ -7,7 +8,11 @@ export const DocTypeZ = z.enum([
 ]);
 export const TransportZ = z.enum(["road", "sea", "air", "rail", "multimodal"]);
 export const BankRoleZ = z.enum(["advising", "confirming", "nominated", "negotiating", "paying", "issuing", "unknown"]);
-export const DateZ = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "ожидается дата YYYY-MM-DD");
+/** A real calendar date "YYYY-MM-DD" with a year in 2000…2100 (rejects 2026-02-31, 2026-12-32, 9999-99-99, 0000-00-00). */
+export const DateZ = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "ожидается дата YYYY-MM-DD")
+  .refine((s) => isPlausibleIso(s), `такой даты нет (год ${MIN_DATE_YEAR}–${MAX_DATE_YEAR})`);
 export const TaskStatusZ = z.enum(["todo", "in_progress", "done", "blocked"]);
 export const ResponsibleZ = z.enum(["warehouse", "accountant", "logistics", "manager", "bank", "specialist", "issuer"]);
 export const KindZ = z.enum([
@@ -87,32 +92,42 @@ export const TaskCreateZ = z.object({
 
 const PackageZ = z.object({
   description: z.string().max(500).nullable().optional(),
-  cartons: z.number().nonnegative(),
-  pcsPerCarton: z.number().nonnegative(),
+  // a row of 0 cartons or 0 pieces is not a packing line (the builder blocks it as well)
+  cartons: z.number().positive(),
+  pcsPerCarton: z.number().positive(),
   netWeightKg: z.number().nonnegative().nullable().optional(),
   grossWeightKg: z.number().nonnegative().nullable().optional(),
 });
 
-export const DraftCreateZ = z.object({
-  docType: z.enum(["INVOICE", "PACKING_LIST", "CERT_ORIGIN_APPLICATION", "CMR_INSTRUCTIONS", "COVER_LETTER"]),
-  input: z
-    .object({
-      docNumber: z.string().max(100).nullable().optional(),
-      docDate: DateZ.nullable().optional(),
-      invoiceNumber: z.string().max(100).nullable().optional(),
-      packages: z.array(PackageZ).max(200).optional(),
-      quantity: z.number().nonnegative().nullable().optional(),
-      unitPrice: z.number().nonnegative().nullable().optional(),
-      netWeightKg: z.number().nonnegative().nullable().optional(),
-      grossWeightKg: z.number().nonnegative().nullable().optional(),
-      shipmentDate: DateZ.nullable().optional(),
-      vehicleNumber: z.string().max(100).nullable().optional(),
-      carrierName: z.string().max(200).nullable().optional(),
-      marks: z.string().max(1000).nullable().optional(),
-      notes: z.string().max(4000).nullable().optional(),
-    })
-    .default({}),
-});
+export const DraftCreateZ = z
+  .object({
+    docType: z.enum(["INVOICE", "PACKING_LIST", "CERT_ORIGIN_APPLICATION", "CMR_INSTRUCTIONS", "COVER_LETTER"]),
+    input: z
+      .object({
+        docNumber: z.string().max(100).nullable().optional(),
+        docDate: DateZ.nullable().optional(),
+        invoiceNumber: z.string().max(100).nullable().optional(),
+        packages: z.array(PackageZ).max(200).optional(),
+        quantity: z.number().nonnegative().nullable().optional(),
+        unitPrice: z.number().nonnegative().nullable().optional(),
+        netWeightKg: z.number().nonnegative().nullable().optional(),
+        grossWeightKg: z.number().nonnegative().nullable().optional(),
+        shipmentDate: DateZ.nullable().optional(),
+        vehicleNumber: z.string().max(100).nullable().optional(),
+        carrierName: z.string().max(200).nullable().optional(),
+        marks: z.string().max(1000).nullable().optional(),
+        notes: z.string().max(4000).nullable().optional(),
+      })
+      .default({}),
+  })
+  .superRefine((v, ctx) => {
+    // An invoice line of 0 pieces or at price 0 is not a document a bank accepts (same rule as the builder form).
+    if (v.docType !== "INVOICE") return;
+    for (const key of ["quantity", "unitPrice"] as const) {
+      const n = v.input[key];
+      if (n !== null && n !== undefined && n <= 0) ctx.addIssue({ code: "custom", path: ["input", key], message: "должно быть больше нуля" });
+    }
+  });
 
 export const ChatZ = z.object({
   messages: z
@@ -128,12 +143,46 @@ export const SettingsPatchZ = z.object({
   telegramChatId: z.string().trim().max(64).regex(/^-?[0-9A-Za-z_@]*$/, "некорректный chat id").nullable().optional(),
 });
 
+/**
+ * Push services browsers actually use. Anything else (http, loopback, internal hosts, arbitrary sites) is refused:
+ * the server POSTs to this URL on every reminder, so an open list would be a blind SSRF.
+ */
+const PUSH_HOSTS_EXACT = new Set(["fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com"]);
+const PUSH_HOST_SUFFIXES = [".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com"];
+
+export function isAllowedPushEndpoint(endpoint: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" || u.username || u.password || (u.port && u.port !== "443")) return false;
+  const host = u.hostname.toLowerCase();
+  return PUSH_HOSTS_EXACT.has(host) || PUSH_HOST_SUFFIXES.some((s) => host.endsWith(s) && host.length > s.length);
+}
+
+/** base64url (padding optional) that decodes to exactly `bytes` bytes. */
+function b64urlOfLength(bytes: number) {
+  return z
+    .string()
+    .max(200)
+    .regex(/^[A-Za-z0-9_-]+={0,2}$/, "ожидается base64url")
+    .refine((s) => Buffer.from(s.replace(/=+$/, ""), "base64url").length === bytes, `ожидается ключ длиной ${bytes} байт`);
+}
+
 export const PushSubscribeZ = z.object({
   subscription: z.object({
-    endpoint: z.string().url().max(2000),
-    keys: z.object({ p256dh: z.string().min(1).max(500), auth: z.string().min(1).max(200) }),
+    endpoint: z.string().url().max(2000).refine(isAllowedPushEndpoint, "неизвестный push-сервис"),
+    keys: z.object({
+      // uncompressed P-256 public key (65 bytes, starts with 0x04) and the 16-byte auth secret (RFC 8291)
+      p256dh: b64urlOfLength(65).refine((s) => Buffer.from(s.replace(/=+$/, ""), "base64url")[0] === 0x04, "ожидается несжатый ключ P-256"),
+      auth: b64urlOfLength(16),
+    }),
   }),
 });
+
+export const PushUnsubscribeZ = z.object({ endpoint: z.string().max(2000) });
 
 export const ReadZ = z.object({ ids: z.array(z.string().max(100)).max(500).optional(), all: z.boolean().optional() });
 

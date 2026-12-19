@@ -2,7 +2,9 @@ import Link from "next/link";
 import type { CSSProperties } from "react";
 import { cx } from "./utils";
 
-const SIZES = { s: "1.45rem", m: "2rem", l: "3.2rem", xl: "clamp(5.2rem, 26vw, 15rem)" } as const;
+// xl: the word is ≈2.64em wide (measured: 257px at 97.5px), so 32.2vw makes it ≈85% of a phone's width
+// (318px at 375, 271px at 320, 365px at 430); the 15rem cap keeps desktop as it was
+const SIZES = { s: "1.45rem", m: "2rem", l: "3.2rem", xl: "clamp(5.2rem, 32.2vw, 15rem)" } as const;
 
 export interface LogoProps {
   /** s = nav (default), m, l, xl = landing hero (almost edge-to-edge on phones). */

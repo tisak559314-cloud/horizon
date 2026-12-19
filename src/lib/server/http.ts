@@ -64,10 +64,25 @@ function safePath(url: string): string {
   }
 }
 
+/** application/json or any +json type, with or without parameters ("application/json; charset=utf-8"). */
+export function isJsonContentType(ct: string | null): boolean {
+  if (!ct) return false;
+  const type = ct.split(";")[0].trim().toLowerCase();
+  return type === "application/json" || /^application\/[a-z0-9.!#$&^_-]+\+json$/.test(type);
+}
+
+/**
+ * Parses a JSON body. A non-empty body must be sent as application/json: text/plain and form encodings are the
+ * "simple" requests a foreign page can send without a CORS preflight, so they are refused with 415 (CSRF defence
+ * in depth; the Origin check lives in src/proxy.ts). An empty body is read as `{}`.
+ */
 export async function readJson<T extends z.ZodType>(req: Request, schema: T): Promise<z.infer<T>> {
   const text = await req.text();
-  const data = text.trim() ? JSON.parse(text) : {};
-  return schema.parse(data);
+  if (!text.trim()) return schema.parse({});
+  if (!isJsonContentType(req.headers.get("content-type"))) {
+    throw new HttpError(415, "unsupported_media_type", "Ожидается Content-Type: application/json");
+  }
+  return schema.parse(JSON.parse(text));
 }
 
 export async function params<P extends Record<string, string>>(ctx: RouteCtx<P>): Promise<P> {

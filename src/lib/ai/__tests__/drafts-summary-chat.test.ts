@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CheckResult, Finding, LcTerms } from "@/lib/types";
 import { buildDraft, chatStream, draftToFacts, extractLcTerms, summarizeFindings } from "@/lib/ai";
+import { cleanPros, ensureCons } from "@/lib/ai/summary";
 
 const SAMPLES = path.resolve(__dirname, "../../../../samples");
 
@@ -186,6 +187,33 @@ describe("summarizeFindings (rules fallback)", () => {
     expect(s.verdict).toBe("ready");
     expect(s.cons).toEqual([]);
     expect(s.headline).not.toMatch(/оплат/i);
+  });
+});
+
+describe("summary post-processing (CF-9, D8)", () => {
+  it("ensureCons keeps cited items and appends every open finding the model left out", () => {
+    const pl = finding({ ruleCode: "10", status: "discrepancy", title: "Разница в 1 000 шт.", message: "1 000 × 99 = 99 000", key: "10:PACKING_LIST:pl-01" });
+    const late = finding({ ruleCode: "15", status: "discrepancy", title: "Подача позже срока на 21 дн.", message: "Последний день — 28.11.2026", key: "15:presentation" });
+    const r = result([pl, late]);
+    const cons = ensureCons([{ ids: ["15:presentation"], text: "Документы подаются с опозданием на 21 день" }], [pl, late], r);
+    expect(cons).toEqual(["Документы подаются с опозданием на 21 день", "Разница в 1 000 шт. — 1 000 × 99 = 99 000"]);
+  });
+  it("ensureCons adds the missing-documents line when the model left it out", () => {
+    const r = result([]);
+    r.coverage.missing = ["CMR"];
+    expect(ensureCons([], [], r, "Нет документов: CMR")).toEqual(["Нет документов: CMR"]);
+    expect(ensureCons([{ ids: [], text: "Не хватает CMR" }], [], r, "Нет документов: CMR")).toEqual(["Не хватает CMR"]);
+  });
+  it("cleanPros caps at 4 and drops claims about signatures, stamps and originals", () => {
+    expect(cleanPros(["Сумма в пределах LC", "Подписи и отметки на счёте, CMR и сертификате есть", "Маршрут совпадает", "Даты в порядке", "Вес сходится", "Номер LC указан"]))
+      .toEqual(["Сумма в пределах LC", "Маршрут совпадает", "Даты в порядке", "Вес сходится"]);
+    expect(cleanPros(["Originals are signed", "Amount within the LC"])).toEqual(["Amount within the LC"]);
+  });
+  it("rules fallback: at most 4 pros, rule 16 (authentication) not claimed", async () => {
+    const oks = ["01", "03", "05", "06", "07", "16"].map((c) => finding({ ruleCode: c as Finding["ruleCode"], status: "ok", title: `ok ${c}`, key: `${c}:x` }));
+    const s = await summarizeFindings({ result: result(oks), terms: null, lang: "ru" });
+    expect(s.pros.length).toBeLessThanOrEqual(4);
+    expect(s.pros).not.toContain("ok 16");
   });
 });
 

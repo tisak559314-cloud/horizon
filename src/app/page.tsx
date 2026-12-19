@@ -135,7 +135,7 @@ export default function Landing() {
             <p className="m-0 font-display text-[clamp(1.2rem,2.4vw,1.8rem)] font-bold leading-tight tracking-[-0.02em]">{t("landing.stat.text")}</p>
             <p className="m-0 text-sm text-white/70">{t("landing.stat.source")}</p>
             <div className="btn-row">
-              {/* closing call to action — the demo already sits in the hero and the top bar */}
+              {/* closing call to action — the demo already sits in the hero (the top bar does not repeat it here) */}
               <Button variant="lime" arrow href={gated("/deals/new?mode=roadmap", user)}>
                 {t("landing.stat.cta")}
               </Button>

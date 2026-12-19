@@ -493,6 +493,11 @@ export interface DeadlineInfo {
   expiryDate: string | null;
   /** Actual or planned shipment date used for presentation calc. */
   shipmentDate: string | null;
+  /**
+   * Where shipmentDate came from: the transport document («actual»), the deal's planned date, or the LC's latest
+   * shipment date when neither is known; null without any date. Absent when the caller did not say (UI infers it).
+   */
+  shipmentSource?: "actual" | "planned" | "latest" | null;
   presentationPeriodDays: number; // effective (LC value or 21 by UCP 14(c))
   presentationPeriodSource: "lc" | "ucp_default";
   /** min(shipment + period, expiry) */
@@ -558,6 +563,10 @@ export interface Deal {
 
 export interface DealSummary extends Deal {
   nextDeadline: { title: string; date: string; daysLeft: number; hard: boolean } | null;
+  /** Open tasks whose due date has passed (status ≠ done). */
+  overdueCount: number;
+  /** The open task that is overdue the longest (daysLeft < 0), or null when nothing is overdue. */
+  oldestOverdue: { title: string; date: string; daysLeft: number; hard: boolean } | null;
   openFindings: number;
   documentsCount: number;
   lastRunAt: string | null;

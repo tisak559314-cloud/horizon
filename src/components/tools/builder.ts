@@ -2,8 +2,8 @@
  * Builder form model (pure): which inputs each draft type needs, form ⇄ DraftInput conversion and validation.
  * Tested in tools.test.ts. The UI is DocumentBuilder.tsx.
  */
-import type { DocType, DraftDocType, DraftInput } from "@/lib/types";
-import { emptyPackageRow, parseInt0, parseNum, type PackageRowInput } from "./format";
+import type { DocType, DraftDocType, DraftInput, Lang, LcTerms } from "@/lib/types";
+import { emptyPackageRow, formNum, parseInt0, parseNum, type PackageRowInput } from "./format";
 
 export const DRAFT_TYPES: DraftDocType[] = ["INVOICE", "PACKING_LIST", "CERT_ORIGIN_APPLICATION", "CMR_INSTRUCTIONS", "COVER_LETTER"];
 
@@ -76,9 +76,13 @@ export function emptyForm(newId: () => number): BuilderForm {
 
 const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
 
-/** DraftInput (from a saved draft) → form, for «Изменить данные». */
-export function formFromInput(input: DraftInput, newId: () => number): BuilderForm {
+/**
+ * DraftInput (from a saved draft) → form, for «Изменить данные». Numbers come back in the style they are typed
+ * («1 000», «4 800,5»), not as raw «1000» / «4800.5».
+ */
+export function formFromInput(input: DraftInput, newId: () => number, lang: Lang = "ru"): BuilderForm {
   const f = emptyForm(newId);
+  const n = (v: number | null | undefined) => formNum(v, lang);
   return {
     ...f,
     docNumber: s(input.docNumber),
@@ -88,16 +92,16 @@ export function formFromInput(input: DraftInput, newId: () => number): BuilderFo
       ? input.packages.map((p) => ({
           id: newId(),
           description: s(p.description),
-          cartons: s(p.cartons),
-          pcsPerCarton: s(p.pcsPerCarton),
-          netWeightKg: s(p.netWeightKg),
-          grossWeightKg: s(p.grossWeightKg),
+          cartons: n(p.cartons),
+          pcsPerCarton: n(p.pcsPerCarton),
+          netWeightKg: n(p.netWeightKg),
+          grossWeightKg: n(p.grossWeightKg),
         }))
       : f.packages,
-    quantity: s(input.quantity),
-    unitPrice: s(input.unitPrice),
-    netWeightKg: s(input.netWeightKg),
-    grossWeightKg: s(input.grossWeightKg),
+    quantity: n(input.quantity),
+    unitPrice: n(input.unitPrice),
+    netWeightKg: n(input.netWeightKg),
+    grossWeightKg: n(input.grossWeightKg),
     shipmentDate: s(input.shipmentDate),
     vehicleNumber: s(input.vehicleNumber),
     carrierName: s(input.carrierName),
@@ -107,7 +111,40 @@ export function formFromInput(input: DraftInput, newId: () => number): BuilderFo
 }
 
 /** Error codes → i18n keys `tools.b.err.<code>`. Keyed by form field ("packages.<rowIndex>" for rows). */
-export type FormErrors = Partial<Record<string, "number" | "integer" | "required" | "row" | "date" | "rowsRequired">>;
+export type FormErrors = Partial<Record<string, "number" | "integer" | "positive" | "required" | "row" | "date" | "rowsRequired">>;
+
+/** Error keys shown inside each form section — a section with a red field never shows the «done» check. */
+export function sectionHasError(section: Section, errors: FormErrors): boolean {
+  const keys = Object.keys(errors).filter((k) => errors[k]);
+  const has = (...ks: string[]) => ks.some((k) => keys.includes(k));
+  switch (section) {
+    case "ids":
+    case "kitIds":
+      return has("docDate");
+    case "qtyPrice":
+      return has("quantity", "unitPrice");
+    case "packages":
+      return keys.some((k) => k === "packages" || k.startsWith("packages."));
+    case "weights":
+      return has("netWeightKg", "grossWeightKg");
+    case "transport":
+      return has("shipmentDate");
+    default:
+      return false;
+  }
+}
+
+/**
+ * The invoice number the LC itself quotes (e.g. the certificate of origin must indicate «INVOICE NUMBER INV-045»).
+ * Offered as a «Как в LC» chip, never filled in. null when the LC names none or names different ones.
+ */
+export function lcInvoiceNumber(terms: Pick<LcTerms, "requiredDocuments" | "additionalConditions">): string | null {
+  const texts = [...(terms.requiredDocuments ?? []).map((d) => d.description), ...(terms.additionalConditions ?? []).map((c) => c.text)];
+  const found = new Set<string>();
+  const re = /\bINVOICE\s+(?:NUMBER|NO\.?|N[°º]|#)\s*:?\s*([A-Z0-9][A-Z0-9\-\/]*\d[A-Z0-9\-\/]*)/gi;
+  for (const t of texts) for (const m of (t ?? "").matchAll(re)) found.add(m[1].toUpperCase().replace(/[-/]+$/, ""));
+  return found.size === 1 ? [...found][0] : null;
+}
 
 /**
  * What a document cannot be built without (otherwise the draft goes out with empty boxes and the pre-check only
@@ -129,13 +166,17 @@ export function toDraftInput(type: DraftDocType, f: BuilderForm): { input: Draft
   const errors: FormErrors = {};
   const input: DraftInput = {};
   const text = (v: string) => (v.trim() ? v.trim() : null);
-  const numField = (key: keyof BuilderForm, v: string, opts: { int?: boolean; required?: boolean } = {}): number | null => {
+  const numField = (key: keyof BuilderForm, v: string, opts: { int?: boolean; required?: boolean; positive?: boolean } = {}): number | null => {
     if (!v.trim()) {
       if (opts.required) errors[key] = "required";
       return null;
     }
     const n = opts.int ? parseInt0(v) : parseNum(v);
     if (n === null) errors[key] = opts.int ? "integer" : "number";
+    else if (opts.positive && n <= 0) {
+      errors[key] = "positive";
+      return null;
+    }
     return n;
   };
   const dateField = (key: keyof BuilderForm, v: string): string | null => {
@@ -154,8 +195,9 @@ export function toDraftInput(type: DraftDocType, f: BuilderForm): { input: Draft
   if (sec.has("invoiceRef")) input.invoiceNumber = text(f.invoiceNumber);
   if (sec.has("qtyPrice")) {
     const required = type === "INVOICE";
-    input.quantity = numField("quantity", f.quantity, { required });
-    input.unitPrice = numField("unitPrice", f.unitPrice, { required });
+    // «0 × 5,00 = 0» is never a document: a typed quantity or price must be more than zero
+    input.quantity = numField("quantity", f.quantity, { required, positive: true });
+    input.unitPrice = numField("unitPrice", f.unitPrice, { required, positive: true });
   }
   if (sec.has("packages")) {
     const rows: NonNullable<DraftInput["packages"]> = [];
@@ -166,7 +208,7 @@ export function toDraftInput(type: DraftDocType, f: BuilderForm): { input: Draft
       const p = parseNum(r.pcsPerCarton);
       const net = r.netWeightKg.trim() ? parseNum(r.netWeightKg) : null;
       const gross = r.grossWeightKg.trim() ? parseNum(r.grossWeightKg) : null;
-      if (c === null || p === null || (r.netWeightKg.trim() && net === null) || (r.grossWeightKg.trim() && gross === null)) {
+      if (c === null || p === null || c <= 0 || p <= 0 || (r.netWeightKg.trim() && net === null) || (r.grossWeightKg.trim() && gross === null)) {
         errors[`packages.${i}`] = "row";
         return;
       }

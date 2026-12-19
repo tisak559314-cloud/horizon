@@ -214,6 +214,38 @@ describe("roadmap", () => {
     const en = buildRoadmap(t, { today: "2026-12-19", deal: { transportMode: "road", bankRole: "nominated", plannedShipmentDate: null }, presentDocTypes: [], lang: "en" });
     expect(en.find((x) => x.kind === "shipment")!.title).toBe("Latest shipment date");
   });
+  it("CF-3: shipment milestone is done when the transport document shows shipment on or before the latest date", () => {
+    const opts = (shipmentDate: string | null) => ({
+      today: "2026-12-19", deal: { transportMode: "road" as const, bankRole: "nominated" as const, plannedShipmentDate: null },
+      presentDocTypes: ["CMR" as const], shipmentDate, lang: "ru" as const,
+    });
+    const ship = (d: string | null) => buildRoadmap(referenceTerms(), opts(d)).find((t) => t.kind === "shipment")!;
+    expect(ship("2026-11-18").status).toBe("done");
+    expect(ship("2026-11-18").dateBasis).toMatch(/отгружено 18\.11/);
+    expect(ship("2026-11-20").status).toBe("done"); // boundary day is allowed
+    expect(ship("2026-11-21").status).toBeUndefined(); // late stays open
+    expect(ship(null).status).toBeUndefined();
+  });
+  it("CF-3: deadlines say where the shipment date came from", () => {
+    const t = referenceTerms();
+    expect(computeDeadlines(t, { shipmentDate: "2026-11-18", shipmentSource: "actual", lang: "ru" }).shipmentSource).toBe("actual");
+    expect(computeDeadlines(t, { shipmentDate: "2026-11-18", shipmentSource: "planned", lang: "ru" }).shipmentSource).toBe("planned");
+    expect(computeDeadlines(t, { shipmentDate: null, lang: "ru" }).shipmentSource).toBe("latest");
+    expect(computeDeadlines({ ...t, latestShipmentDate: null }, { shipmentDate: null, lang: "ru" }).shipmentSource).toBeNull();
+    // a date without a stated source: the field is left out, so the UI keeps its own inference
+    expect("shipmentSource" in computeDeadlines(t, { shipmentDate: "2026-11-18", lang: "ru" })).toBe(false);
+  });
+  it("RM-6: LC quotes keep one period, the amount is grouped with currency", () => {
+    const t = referenceTerms();
+    t.requiredDocuments = t.requiredDocuments.map((rd) => ({ ...rd, description: `${rd.description}.` }));
+    for (const lang of ["ru", "uz", "en"] as const) {
+      const list = buildRoadmap(t, { today: "2026-11-02", deal: { transportMode: "road", bankRole: "nominated", plannedShipmentDate: null }, presentDocTypes: [], lang });
+      for (const task of list) expect(task.description ?? "").not.toMatch(/\.[»"]\./);
+      const inv = list.find((x) => x.kind === "document_prep" && x.docType === "INVOICE")!;
+      expect(inv.description).toContain(lang === "en" ? "500,000 USD" : "500 000 USD");
+      expect(inv.description).not.toMatch(/500000/);
+    }
+  });
 });
 
 describe("catalog", () => {

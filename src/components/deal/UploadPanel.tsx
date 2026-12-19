@@ -9,7 +9,8 @@ import { Icon } from "@/components/ui/Icon";
 import { Select } from "@/components/ui/Field";
 import { Spinner } from "@/components/ui/Spinner";
 import { useToast } from "@/components/ui/Toast";
-import { UPLOAD_ACCEPT, UPLOAD_DOC_TYPES, UPLOAD_MAX_MB } from "./helpers";
+import { UPLOAD_ACCEPT } from "@/components/ui/upload";
+import { UPLOAD_DOC_TYPES, UPLOAD_MAX_MB } from "./helpers";
 import { errText } from "./useDeal";
 
 type FileState =

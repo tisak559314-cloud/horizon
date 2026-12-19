@@ -118,6 +118,31 @@ export function dmyToIso(s: string): string | null {
   return `${m[3]}-${m[2]}-${m[1]}`;
 }
 
+/**
+ * A number for a form field, in the same style a person types it: "100 000", "4 800,5" (ru/uz), "4,800.5" (en).
+ * Decimals are kept as they are (never padded or rounded). More than two decimals stay with a dot ("0.125"): parseNum
+ * reads a comma followed by three digits as a thousands separator. Round-trips with parseNum.
+ */
+export function formNum(n: number | null | undefined, lang: Lang = "ru"): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "";
+  const [i, f = ""] = String(Math.abs(n)).split(".");
+  if (/e/i.test(i)) return String(n);
+  const sep = lang === "en" ? "," : " ";
+  const grouped = i.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+  const dec = !f ? "" : lang === "en" || f.length > 2 ? `.${f}` : `,${f}`;
+  return `${n < 0 ? "-" : ""}${grouped}${dec}`;
+}
+
+/** Shipping documents of a deal: current versions, without the LC and its amendments (the LC is the basis, not a document to present). */
+export function shippingDocs<T extends { superseded: boolean; docType: string }>(docs: T[]): T[] {
+  return docs.filter((d) => !d.superseded && d.docType !== "LC" && d.docType !== "LC_AMENDMENT");
+}
+
+/** One count for «документов: N» everywhere (deal tabs, chat, /deals card): distinct shipping documents. */
+export function shippingDocCount(docs: Array<{ superseded: boolean; docType: string; documentKey: string }>): number {
+  return new Set(shippingDocs(docs).map((d) => d.documentKey)).size;
+}
+
 /** a × b with decimal.js, rounded to `dp` (default 2). */
 export function mul(a: number, b: number, dp = 2): number {
   return new Decimal(a).times(b).toDecimalPlaces(dp, Decimal.ROUND_HALF_UP).toNumber();

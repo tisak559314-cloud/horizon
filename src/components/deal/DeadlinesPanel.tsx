@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { fmtDate, useT } from "@/lib/i18n";
-import type { DeadlineInfo, RoadmapTask } from "@/lib/types";
+import { fmtDate, useI18n } from "@/lib/i18n";
+import { weekdayShort } from "@/lib/engine/dates";
+import type { DeadlineInfo, Lang, RoadmapTask } from "@/lib/types";
 import { Icon } from "@/components/ui/Icon";
 import { countdownTone, cx } from "@/components/ui/utils";
 import { assignLanes, timelineModel, type TimelineDot, type TimelineMark, type TimelineModel } from "./helpers";
@@ -30,16 +31,29 @@ const LABEL_KEY: Record<TimelineMark["key"], string> = {
   expiry: "deal.deadlines.short.expiry",
 };
 
-/** What a mark says under its date: «через 10 дн.», «Выполнено», «Просрочено на 3 дн.», «Истёк». */
+/**
+ * The mark's second date, one quiet line: «последний день 20.11» under the actual shipment, «лучше до пт 27.11»
+ * under a last presentation day that falls on a weekend (only while it is still ahead).
+ */
+function markSub(m: TimelineMark, t: T, lang: Lang): string | null {
+  if (!m.sub) return null;
+  if (m.sub.kind === "latest") return t("deal.timeline.latestShipment", { d: dayMonth(m.sub.date) });
+  if (m.state !== "upcoming") return null;
+  return t("deal.timeline.recommended", { d: `${weekdayShort(m.sub.date, lang)} ${dayMonth(m.sub.date)}` });
+}
+
+/** What a mark says under its date: «через 10 дн.», «Выполнено», «Просрочено на 3 дн.», «Истёк», «Отгружено в срок». */
 function MarkStatus({ m, t, className }: { m: TimelineMark; t: T; className?: string }) {
   if (m.key === "issue") return null;
   if (m.state === "done")
     return (
       <span className={cx("inline-flex items-center gap-1 font-semibold text-lime", className)}>
         <Icon name="check" size={13} className="flex-none" />
-        {t("deal.deadlines.done")}
+        {m.shipped ? t("deal.timeline.shippedOnTime") : t("deal.deadlines.done")}
       </span>
     );
+  if (m.shipped && m.lateBy)
+    return <span className={cx("font-semibold text-red", className)}>{t("deal.timeline.shippedLate", { n: m.lateBy })}</span>;
   // the expiry is a date, not a task: once it passed it is muted — the presentation mark already says what matters
   if (m.state === "expired" || m.state === "closed")
     return (
@@ -93,23 +107,28 @@ export function DeadlinesPanel({
   today,
   tasks,
   issueDate = null,
+  actualShipment = null,
 }: {
   deadlines: DeadlineInfo;
   today: string;
   tasks: RoadmapTask[];
   /** LC issue date (terms) — the start of the scale. */
   issueDate?: string | null;
+  /** actual shipment date from the transport document (actualShipmentDate) — the «Отгрузка» mark stands there */
+  actualShipment?: string | null;
 }) {
-  const t = useT();
-  const model = timelineModel(deadlines, issueDate, tasks, today);
+  const { t, lang } = useI18n();
+  const model = timelineModel(deadlines, issueDate, tasks, today, actualShipment);
   const shifted =
     deadlines.recommendedPresentationDate && deadlines.recommendedPresentationDate !== deadlines.lastPresentationDate
       ? deadlines.recommendedPresentationDate
       : null;
   const lastStr = deadlines.lastPresentationDate ? fmtDate(deadlines.lastPresentationDate) : null;
-  // the engine's weekend warning repeats the lime note — leave it out
-  const warnings = shifted && lastStr ? deadlines.warnings.filter((w) => !w.startsWith(lastStr)) : deadlines.warnings;
-  const presentationDone = model?.marks.some((m) => m.key === "presentation" && m.state === "done") ?? false;
+  const presentationMark = model?.marks.find((m) => m.key === "presentation");
+  // the lime weekend note only while the presentation is still ahead; then (and only then) the engine's own
+  // weekend warning would repeat it — otherwise that warning stays in «Как посчитаны даты» and explains the dates
+  const showWeekend = !!shifted && !!lastStr && (!presentationMark || presentationMark.state === "upcoming");
+  const warnings = showWeekend ? deadlines.warnings.filter((w) => !w.startsWith(lastStr!)) : deadlines.warnings;
   const doneTasks = model?.dots.filter((d) => d.done).reduce((a, d) => a + d.titles.length, 0) ?? 0;
   const hardTasks = model?.dots.filter((d) => !d.done).reduce((a, d) => a + d.titles.length, 0) ?? 0;
 
@@ -152,17 +171,17 @@ export function DeadlinesPanel({
       {model ? (
         <>
           <div className="hidden md:block">
-            <HorizontalScale model={model} t={t} />
+            <HorizontalScale model={model} t={t} lang={lang} />
           </div>
           <div className="md:hidden">
-            <VerticalScale model={model} t={t} periodNote={periodNote} />
+            <VerticalScale model={model} t={t} lang={lang} periodNote={periodNote} />
           </div>
         </>
       ) : (
         <p className="m-0 mt-2 text-[0.9rem] text-white/75">{t("deal.deadlines.unknown")}</p>
       )}
 
-      {shifted && deadlines.lastPresentationDate && !presentationDone ? (
+      {showWeekend && shifted && deadlines.lastPresentationDate ? (
         <p className="mt-4 mb-0 flex items-start gap-2 rounded-field bg-lime px-3 py-2.5 text-[0.85rem] font-semibold text-ink">
           <Icon name="calendar" size={16} className="mt-0.5 flex-none" />
           {t("deal.deadlines.weekend", { last: fmtDate(deadlines.lastPresentationDate), rec: fmtDate(shifted) })}
@@ -208,7 +227,7 @@ const LANE_H = 60; // px between label lanes
 const TOP = 46; // px above the axis: the «Сегодня» pill and the window label
 const PILL_HALF = 72; // half of the «Сегодня» pill, to keep it inside the scale
 
-function HorizontalScale({ model, t }: { model: TimelineModel; t: T }) {
+function HorizontalScale({ model, t, lang }: { model: TimelineModel; t: T; lang: Lang }) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(1000);
   useEffect(() => {
@@ -228,7 +247,9 @@ function HorizontalScale({ model, t }: { model: TimelineModel; t: T }) {
     width,
   );
   const laneCount = Math.max(1, ...lanes.map((l) => l.lane + 1));
-  const height = TOP + 16 + laneCount * LANE_H;
+  // a mark with a second date line is one line taller
+  const laneH = model.marks.some((m) => markSub(m, t, lang)) ? LANE_H + 18 : LANE_H;
+  const height = TOP + 16 + laneCount * laneH;
   const todayX = x(model.today.pos);
   const pillCenter = Math.min(Math.max(todayX, PILL_HALF), width - PILL_HALF);
   const win = model.window;
@@ -282,7 +303,8 @@ function HorizontalScale({ model, t }: { model: TimelineModel; t: T }) {
       {/* marks + labels */}
       {model.marks.map((m, i) => {
         const l = lanes[i];
-        const top = TOP + 16 + l.lane * LANE_H;
+        const top = TOP + 16 + l.lane * laneH;
+        const sub = markSub(m, t, lang);
         return (
           <div key={m.key}>
             <span className="absolute z-[2] -translate-x-1/2 -translate-y-1/2" style={{ left: x(m.pos), top: TOP }} aria-hidden="true">
@@ -301,6 +323,7 @@ function HorizontalScale({ model, t }: { model: TimelineModel; t: T }) {
               <span className="text-[0.8rem] font-semibold text-white/70">{t(LABEL_KEY[m.key])}</span>
               <span className="font-display text-[1rem] font-bold tracking-[-0.01em] tabular-nums">{fmtDate(m.date)}</span>
               <MarkStatus m={m} t={t} className="text-[0.85rem]" />
+              {sub ? <span className="text-[0.75rem] font-semibold text-white/60 tabular-nums">{sub}</span> : null}
             </div>
           </div>
         );
@@ -357,7 +380,7 @@ type Row =
   | { kind: "today"; date: string }
   | { kind: "dots"; dots: TimelineDot[] };
 
-function VerticalScale({ model, t, periodNote }: { model: TimelineModel; t: T; periodNote: string }) {
+function VerticalScale({ model, t, lang, periodNote }: { model: TimelineModel; t: T; lang: Lang; periodNote: string }) {
   // marks, today and the dots between them in date order; dots between two marks fold into one row
   const events: Array<{ pos: number; order: number; row: Row }> = [
     ...model.marks.map((m, i) => ({ pos: m.pos, order: i * 3, row: { kind: "mark", m } as Row })),
@@ -414,12 +437,14 @@ function VerticalScale({ model, t, periodNote }: { model: TimelineModel; t: T; p
           );
         }
         const m = r.m;
+        const sub = markSub(m, t, lang);
         return (
           <li key={m.key} className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-3 py-2">
             {rail}
             <span className="min-w-0">
               <span className="block text-[0.8rem] font-semibold text-white/70">{t(LABEL_KEY[m.key])}</span>
               <span className="block font-display text-[0.98rem] font-bold tabular-nums">{fmtDate(m.date)}</span>
+              {sub ? <span className="block text-[0.75rem] font-semibold text-white/60 tabular-nums">{sub}</span> : null}
               {m.key === "presentation" ? <span className="block text-[0.75rem] text-white/55">{periodNote}</span> : null}
             </span>
             <MarkStatus m={m} t={t} className="text-right text-[0.85rem]" />

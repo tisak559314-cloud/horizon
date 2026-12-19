@@ -2,7 +2,7 @@
 import type { FieldKey, Finding } from "../../types";
 import { normalizeCountry, tokens } from "../normalize";
 import {
-  type Ctx, type DocInput, type Sub, allRefs, docLabel, docsOf, factRef, fieldReview, findFact, joinTexts, lcRef, mk, readBool, readText, requiredDocsOf, worst,
+  type Ctx, type DocInput, type Sub, allRefs, docLabel, docsOf, factRef, fieldReview, hasFact, joinTexts, lcRef, mk, readBool, readText, requiredDocsOf, worst,
 } from "../context";
 import { docTypeName, fieldName, pick, T } from "../messages";
 
@@ -17,11 +17,11 @@ export function rule16(ctx: Ctx): Finding[] {
     if (rd?.mustBeSigned) needs.push({ field: "signed", why: rd.quote ?? rd.description });
     if (d.docType === "CMR") {
       needs.push({ field: "carrier_mark_present", why: pick(lang, { ru: "CMR должна иметь подпись/штамп перевозчика (ст. 19 UCP 600)", uz: "CMR da tashuvchining imzosi/muhri bo'lishi kerak (UCP 600 19-modda)", en: "The CMR must bear the carrier's signature/stamp (UCP 600 art. 19)" }) });
-      if (findFact(d, "signed") && !needs.some((n) => n.field === "signed")) needs.push({ field: "signed", why: "CMR" });
+      if (hasFact(d, "signed") && !needs.some((n) => n.field === "signed")) needs.push({ field: "signed", why: "CMR" });
     }
     if (d.docType === "CERT_ORIGIN") {
       if (!needs.some((n) => n.field === "signed")) needs.push({ field: "signed", why: pick(lang, { ru: "сертификат подписывает составитель", uz: "sertifikatni tuzuvchi imzolaydi", en: "the certificate is signed by its issuer" }) });
-      if (findFact(d, "stamp_present")) needs.push({ field: "stamp_present", why: pick(lang, { ru: "печать составителя", uz: "tuzuvchi muhri", en: "issuer's stamp" }) });
+      if (hasFact(d, "stamp_present")) needs.push({ field: "stamp_present", why: pick(lang, { ru: "печать составителя", uz: "tuzuvchi muhri", en: "issuer's stamp" }) });
     }
     if (!needs.length) continue;
     const subs: Sub[] = [];
@@ -266,7 +266,7 @@ export function rule18(ctx: Ctx): Finding[] {
   const out: Finding[] = [];
   for (const d of ctx.docs) {
     const scope = `${d.docType}:${d.documentKey}`;
-    if (findFact(d, "corrections_present")) {
+    if (hasFact(d, "corrections_present")) {
       const c = readBool(d, "corrections_present");
       if (!c.ok) out.push(fieldReview(ctx, "18", scope, d, c, "corrections_present", { responsible: "issuer" }));
       else if (c.value) {

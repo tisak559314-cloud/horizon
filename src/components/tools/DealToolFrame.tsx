@@ -13,6 +13,7 @@ import { Icon } from "@/components/ui/Icon";
 import { Skeleton } from "@/components/ui/Spinner";
 import { Tabs, type TabItem } from "@/components/ui/Tabs";
 import { cx } from "@/components/ui/utils";
+import { shippingDocCount } from "./format";
 
 export type ToolTab = "builder" | "costs" | "chat";
 
@@ -35,7 +36,8 @@ export function DealToolFrame({
   const { t } = useI18n();
   const base = `/deals/${encodeURIComponent(dealId)}`;
   const openCount = detail?.latestRun?.result ? detail.latestRun.result.summary.discrepancy + detail.latestRun.result.summary.needs_review : undefined;
-  const docKeys = detail ? new Set(detail.documents.map((d) => d.documentKey)).size : 0;
+  // shipping documents only (not the LC) — the same count as the chat chip and the /deals card
+  const docKeys = detail ? shippingDocCount(detail.documents) : 0;
   const items: TabItem[] = [
     { id: "overview", label: t("deal.tab.overview"), href: base },
     { id: "documents", label: t("deal.tab.documents"), count: docKeys || undefined, href: `${base}?tab=documents` },

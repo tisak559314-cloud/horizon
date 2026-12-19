@@ -4,7 +4,7 @@
 import type { Deal, DocType, Lang, LcTerms, MilestoneKind, Responsible, RoadmapTask, TaskStatus } from "../types";
 import { addDays, addWorkingDays, formatDayMonth, isValidIso, minIso, previousWorkingDay, weekdayName } from "./dates";
 import { computeDeadlines } from "./deadlines";
-import { docTypeName, pick, type Tri } from "./messages";
+import { docTypeName, fmtNum, pick, type Tri } from "./messages";
 
 export type RoadmapTaskDraft = Omit<RoadmapTask, "id" | "dealId" | "createdAt" | "completedAt" | "status"> & { status?: TaskStatus };
 
@@ -21,6 +21,17 @@ export function softShift(raw: string, today: string): { date: string; clamped: 
   const wd = previousWorkingDay(raw);
   if (wd < today && raw >= today) return { date: today, clamped: true };
   return { date: wd, clamped: false };
+}
+
+/** LC wording inside quotes without its own trailing punctuation, so the template's "." is not doubled («…INV-045.».). */
+export function lcQuote(text: string): string {
+  return text.trim().replace(/[\s.;,:]+$/u, "");
+}
+
+/** "500 000 USD" / "500,000 USD"; "—" when the LC has no amount. */
+function amountText(terms: LcTerms, lang: Lang): string {
+  if (terms.amount == null) return "—";
+  return `${fmtNum(terms.amount, lang)}${terms.currency ? ` ${terms.currency}` : ""}`;
 }
 
 function todayWord(lang: Lang): string {
@@ -108,9 +119,9 @@ export function buildRoadmap(terms: LcTerms, opts: Opts): RoadmapTaskDraft[] {
     "production",
     { ru: "Завершить производство и упаковку", uz: "Ishlab chiqarish va qadoqlashni yakunlash", en: "Finish production and packing" },
     {
-      ru: `Количество — ${terms.quantity ?? "?"} ${terms.quantityUnit ?? ""}${terms.quantityQualifier === "exact" ? " (ровно)" : ""}. Зафиксируйте число коробок и штук в коробке — из них считается упаковочный лист.`,
-      uz: `Miqdor — ${terms.quantity ?? "?"} ${terms.quantityUnit ?? ""}${terms.quantityQualifier === "exact" ? " (aniq)" : ""}. Qutilar sonini va qutidagi donalarni qayd eting — qadoqlash varaqasi shulardan hisoblanadi.`,
-      en: `Quantity — ${terms.quantity ?? "?"} ${terms.quantityUnit ?? ""}${terms.quantityQualifier === "exact" ? " (exactly)" : ""}. Record cartons and pieces per carton — the packing list is computed from them.`,
+      ru: `Количество — ${terms.quantity != null ? fmtNum(terms.quantity, lang) : "?"} ${terms.quantityUnit ?? ""}${terms.quantityQualifier === "exact" ? " (ровно)" : ""}. Зафиксируйте число коробок и штук в коробке — из них считается упаковочный лист.`,
+      uz: `Miqdor — ${terms.quantity != null ? fmtNum(terms.quantity, lang) : "?"} ${terms.quantityUnit ?? ""}${terms.quantityQualifier === "exact" ? " (aniq)" : ""}. Qutilar sonini va qutidagi donalarni qayd eting — qadoqlash varaqasi shulardan hisoblanadi.`,
+      en: `Quantity — ${terms.quantity != null ? fmtNum(terms.quantity, lang) : "?"} ${terms.quantityUnit ?? ""}${terms.quantityQualifier === "exact" ? " (exactly)" : ""}. Record cartons and pieces per carton — the packing list is computed from them.`,
     },
     prod.date,
     { responsible: "warehouse", dateBasis: prod.basis },
@@ -150,7 +161,7 @@ export function buildRoadmap(terms: LcTerms, opts: Opts): RoadmapTaskDraft[] {
     if (seenTypes.has(rd.docType)) continue;
     seenTypes.add(rd.docType);
     const done = present.has(rd.docType) ? ("done" as const) : undefined;
-    const quote = rd.description;
+    const quote = lcQuote(rd.description);
     if (rd.docType === "CERT_ORIGIN") {
       const c = before(shipBase, 5);
       add(
@@ -173,9 +184,9 @@ export function buildRoadmap(terms: LcTerms, opts: Opts): RoadmapTaskDraft[] {
           : { ru: "Подготовить упаковочный лист", uz: "Qadoqlash varaqasini tayyorlash", en: "Prepare the packing list" },
         rd.docType === "INVOICE"
           ? {
-              ru: `LC: «${quote}». Описание товара — дословно как в LC («${terms.goodsDescription ?? "—"}»), валюта ${terms.currency ?? "—"}, сумма не больше ${terms.amount ?? "—"}.${rd.originals ? ` Оригиналов: ${rd.originals}.` : ""}`,
-              uz: `LC: «${quote}». Tovar tavsifi — LC dagidek so'zma-so'z («${terms.goodsDescription ?? "—"}»), valyuta ${terms.currency ?? "—"}, summa ${terms.amount ?? "—"} dan oshmasin.${rd.originals ? ` Asl nusxalar: ${rd.originals}.` : ""}`,
-              en: `LC: "${quote}". Goods description word for word as in the LC ("${terms.goodsDescription ?? "—"}"), currency ${terms.currency ?? "—"}, amount not above ${terms.amount ?? "—"}.${rd.originals ? ` Originals: ${rd.originals}.` : ""}`,
+              ru: `LC: «${quote}». Описание товара — дословно как в LC («${terms.goodsDescription ?? "—"}»), сумма не больше ${amountText(terms, lang)}.${rd.originals ? ` Оригиналов: ${rd.originals}.` : ""}`,
+              uz: `LC: «${quote}». Tovar tavsifi — LC dagidek so'zma-so'z («${terms.goodsDescription ?? "—"}»), summa ${amountText(terms, lang)} dan oshmasin.${rd.originals ? ` Asl nusxalar: ${rd.originals}.` : ""}`,
+              en: `LC: "${quote}". Goods description word for word as in the LC ("${terms.goodsDescription ?? "—"}"), amount not above ${amountText(terms, lang)}.${rd.originals ? ` Originals: ${rd.originals}.` : ""}`,
             }
           : {
               ru: `LC: «${quote}». Проверьте: коробки × штук в коробке = итог; нетто ≤ брутто; ссылка на номер счёта.`,
@@ -210,7 +221,19 @@ export function buildRoadmap(terms: LcTerms, opts: Opts): RoadmapTaskDraft[] {
         en: "Inclusive. The carrier must take over the goods by this day; it is not extended for weekends.",
       },
       latest,
-      { hard: true, responsible: "logistics", dateBasis: pick(lang, { ru: "условие LC", uz: "LC sharti", en: "LC term" }) },
+      {
+        hard: true,
+        responsible: "logistics",
+        dateBasis: actual
+          ? pick(lang, {
+              ru: `условие LC · отгружено ${formatDayMonth(actual)}`,
+              uz: `LC sharti · ${formatDayMonth(actual)} da jo'natilgan`,
+              en: `LC term · shipped on ${formatDayMonth(actual)}`,
+            })
+          : pick(lang, { ru: "условие LC", uz: "LC sharti", en: "LC term" }),
+        // the transport document proves shipment on or before the latest date → the milestone is met (CF-3)
+        status: actual && actual <= latest ? "done" : undefined,
+      },
     );
   }
 

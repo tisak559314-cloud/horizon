@@ -82,7 +82,9 @@ export function NotificationBell() {
                       <span className="grid min-w-0 flex-1 gap-0.5">
                         <span className={cx("text-[0.92rem] leading-snug", n.read ? "font-semibold text-ink-2" : "font-extrabold")}>{dl ? dl.task : n.title}</span>
                         <span className="line-clamp-2 text-sm text-ink-3">
-                          {dl ? [t(dl.date < todayIso ? "bell.overdueOn" : "bell.dueOn", { d: fmtDate(dl.date) }), dl.ref].filter(Boolean).join(" · ") : n.body}
+                          {dl
+                            ? [dl.count !== null && dl.count > 1 ? t("deals.overdue", { n: dl.count }) : null, t(dl.date < todayIso ? "bell.overdueOn" : "bell.dueOn", { d: fmtDate(dl.date) }), dl.ref].filter(Boolean).join(" · ")
+                            : n.body}
                         </span>
                       </span>
                       <span className="shrink-0 text-xs font-semibold text-ink-3 tabular-nums">{when}</span>

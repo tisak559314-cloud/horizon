@@ -199,13 +199,16 @@ export function finalLine(lang: Lang, open: { discrepancy: number; needs_review:
       en: "Automated checks found no open discrepancies. Verify the originals and the carrier's marks. The final decision rests with the bank.",
     });
   }
+  // D8: lead with the counts, one instruction, no "Открытые замечания: расхождений — 1" wording
   const parts: string[] = [];
-  if (open.discrepancy) parts.push(pick(lang, { ru: `расхождений — ${open.discrepancy}`, uz: `nomuvofiqliklar — ${open.discrepancy}`, en: `discrepancies: ${open.discrepancy}` }));
-  if (open.needs_review) parts.push(pick(lang, { ru: `требуют проверки — ${open.needs_review}`, uz: `tekshirish kerak — ${open.needs_review}`, en: `need review: ${open.needs_review}` }));
-  if (open.missing) parts.push(pick(lang, { ru: `не хватает документов — ${open.missing}`, uz: `yetishmayotgan hujjatlar — ${open.missing}`, en: `missing documents: ${open.missing}` }));
+  if (open.discrepancy) parts.push(pick(lang, { ru: `расхождений: ${open.discrepancy}`, uz: `nomuvofiqliklar: ${open.discrepancy}`, en: `discrepancies: ${open.discrepancy}` }));
+  if (open.needs_review) parts.push(pick(lang, { ru: `требуют проверки: ${open.needs_review}`, uz: `tekshirish kerak: ${open.needs_review}`, en: `need review: ${open.needs_review}` }));
+  if (open.missing) parts.push(pick(lang, { ru: `не хватает документов: ${open.missing}`, uz: `yetishmayotgan hujjatlar: ${open.missing}`, en: `missing documents: ${open.missing}` }));
+  const list = parts.join(", ");
+  const head = list.charAt(0).toUpperCase() + list.slice(1);
   return pick(lang, {
-    ru: `Открытые замечания: ${parts.join(", ")}. Устраните их до подачи в банк. Окончательное решение принимает банк.`,
-    uz: `Ochiq izohlar: ${parts.join(", ")}. Bankka topshirishdan oldin ularni bartaraf eting. Yakuniy qarorni bank qabul qiladi.`,
-    en: `Open items: ${parts.join(", ")}. Resolve them before presenting to the bank. The final decision rests with the bank.`,
+    ru: `${head} — устраните до подачи в банк. Окончательное решение принимает банк.`,
+    uz: `${head} — bankka topshirishdan oldin bartaraf eting. Yakuniy qarorni bank qabul qiladi.`,
+    en: `${head} — resolve before presenting to the bank. The final decision rests with the bank.`,
   });
 }

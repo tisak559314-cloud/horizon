@@ -32,6 +32,20 @@ export function isValidIso(iso: string | null | undefined): iso is string {
   }
 }
 
+/** Earliest / latest year a user-entered business date may have (LCs, tasks, shipments). */
+export const MIN_DATE_YEAR = 2000;
+export const MAX_DATE_YEAR = 2100;
+
+/**
+ * A real calendar date in a sane range: isValidIso + year within MIN_DATE_YEAR…MAX_DATE_YEAR.
+ * isPlausibleIso("2026-02-28") === true; "2026-02-31", "9999-12-31", "0000-00-00" → false.
+ */
+export function isPlausibleIso(iso: string | null | undefined): iso is string {
+  if (!isValidIso(iso)) return false;
+  const y = Number(iso.slice(0, 4));
+  return y >= MIN_DATE_YEAR && y <= MAX_DATE_YEAR;
+}
+
 export function utcMsToIso(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }

@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import webpush from "web-push";
+// web-push 4 is ESM-only with named exports and no default export: `import webpush from "web-push"` is undefined
+// at runtime (the old @types still declare a default, so tsc does not catch it). Keep these named imports.
+import { generateVAPIDKeys, sendNotification } from "web-push";
 import type { AppNotification } from "@/lib/types";
 import { deletePushSub, listPushSubs } from "../repos/notifications";
 import { dataDir } from "../util";
@@ -31,7 +33,7 @@ export function getVapid(): Vapid {
       /* not created yet */
     }
     if (!keys) {
-      keys = webpush.generateVAPIDKeys();
+      keys = generateVAPIDKeys();
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, JSON.stringify(keys), { mode: 0o600 });
     }
@@ -51,7 +53,8 @@ export async function sendPushToUser(userId: string, payload: { title: string; b
   let v: Vapid;
   try {
     v = getVapid();
-  } catch {
+  } catch (err) {
+    console.error(`[aniq] push disabled, VAPID keys unavailable: ${err instanceof Error ? err.message.slice(0, 200) : "error"}`);
     return 0;
   }
   const body = JSON.stringify({ title: payload.title, body: payload.body, url: payload.url ?? "/notifications", tag: payload.tag ?? undefined });
@@ -59,7 +62,7 @@ export async function sendPushToUser(userId: string, payload: { title: string; b
   await Promise.all(
     subs.map(async (s) => {
       try {
-        await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, body, {
+        await sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, body, {
           vapidDetails: { subject: v.subject, publicKey: v.publicKey, privateKey: v.privateKey },
           TTL: 24 * 3600,
           timeout: 10_000,
@@ -68,6 +71,7 @@ export async function sendPushToUser(userId: string, payload: { title: string; b
       } catch (err) {
         const code = (err as { statusCode?: number })?.statusCode;
         if (code === 404 || code === 410) deletePushSub(s.id);
+        else console.error(`[aniq] push send failed (${code ?? "network"}): ${err instanceof Error ? err.message.slice(0, 200) : "error"}`);
       }
     }),
   );

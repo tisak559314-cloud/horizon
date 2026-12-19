@@ -1,8 +1,9 @@
-import type { Metadata } from "next";
+import { pageMetadata } from "@/components/shell/meta";
 import { RequireAuth } from "@/components/shell/RequireAuth";
 import { DealChat } from "@/components/tools/DealChat";
 
-export const metadata: Metadata = { title: "ИИ-чат по сделке" };
+// translated per the aniq_lang cookie
+export const generateMetadata = () => pageMetadata("meta.chat");
 
 export default async function ChatPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;

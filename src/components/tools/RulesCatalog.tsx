@@ -5,7 +5,7 @@
  * engine marks critical (LC version, document set, currency, LC limit, shipment date, presentation), «Важно» otherwise.
  * Desktop: full cards. Phones: one compact list per category — number, title, weight and one line; a tap opens it.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { cx } from "@/components/ui/utils";
 import { RULE_CATALOG } from "@/lib/engine";
 import { useI18n } from "@/lib/i18n";
@@ -15,17 +15,10 @@ import { Icon } from "@/components/ui/Icon";
 import { StatusPill } from "@/components/ui/StatusPill";
 import { ToolsFont } from "./DealToolFrame";
 import { codeAfter } from "./format";
+import { matchesQuery, RULE_CATS, rulesQuery, type Cat, type RulesView } from "./rules-view";
 
 type Rule = (typeof RULE_CATALOG)[number];
-type Cat = "docs" | "money" | "goods" | "transport";
 
-/** Categories in the order a document set is usually read: papers and parties → money → goods → transport and dates. */
-export const RULE_CATS: Array<{ key: Cat; codes: string[] }> = [
-  { key: "docs", codes: ["01", "02", "03", "04", "16", "18"] },
-  { key: "money", codes: ["06", "07", "08", "09"] },
-  { key: "goods", codes: ["05", "10", "11", "12", "17"] },
-  { key: "transport", codes: ["13", "14", "15"] },
-];
 /** Rules that can produce a critical finding in the engine (src/lib/engine/rules: severity "critical"). */
 export const CRITICAL_RULES = new Set(["01", "02", "06", "08", "14", "15"]);
 
@@ -43,15 +36,25 @@ const UCP = ["14b", "14c", "29", "30"] as const;
 /** Rules whose plain-language text points to a UCP 600 article (shown as a small meta line). */
 const REFS = new Set(["05", "09", "15"]);
 
-export function RulesCatalog() {
+export function RulesCatalog({ initial }: { initial?: RulesView } = {}) {
   const { t, lang } = useI18n();
-  const [q, setQ] = useState("");
-  const [cat, setCat] = useState<Cat | "all">("all");
-  const [critOnly, setCritOnly] = useState(false);
+  const [q, setQ] = useState(initial?.q ?? "");
+  const [cat, setCat] = useState<Cat | "all">(initial?.cat ?? "all");
+  const [critOnly, setCritOnly] = useState(initial?.critOnly ?? false);
   /** Phones and desktop: one list 01–18 instead of categories — someone coming from «Правило 10» finds it in place. */
-  const [byNum, setByNum] = useState(false);
+  const [byNum, setByNum] = useState(initial?.byNum ?? false);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const query = q.trim().toLowerCase();
+
+  // keep the view in the address: chips at once, the search after a short pause (no history entry per letter)
+  useEffect(() => {
+    const write = () => {
+      const next = `${window.location.pathname}${rulesQuery({ q, cat, critOnly, byNum })}${window.location.hash}`;
+      if (next !== `${window.location.pathname}${window.location.search}${window.location.hash}`) window.history.replaceState(window.history.state, "", next);
+    };
+    const id = window.setTimeout(write, 300);
+    return () => window.clearTimeout(id);
+  }, [q, cat, critOnly, byNum]);
   const toggle = (code: string) =>
     setOpen((s) => {
       const n = new Set(s);
@@ -61,9 +64,14 @@ export function RulesCatalog() {
     });
   /** «Что проверяем» in plain words (the engine catalog keeps the spec wording). */
   const check = (code: string) => t(`tools.rules.r.${code}`);
-  const match = (r: Rule) =>
-    (!critOnly || CRITICAL_RULES.has(r.code)) &&
-    (!query || r.code.includes(query) || [r.title[lang], check(r.code), r.example[lang]].some((x) => x.toLowerCase().includes(query)));
+  /** Everything a rule card shows is searchable, including its UCP 600 reference line. */
+  const haystack = (r: Rule) => [r.code, r.title[lang], check(r.code), r.example[lang], ...(REFS.has(r.code) ? [t(`tools.rules.ref.${r.code}`), "UCP 600"] : [])];
+  const hit = (r: Rule) => !query || matchesQuery(haystack(r), query);
+  const match = (r: Rule) => (!critOnly || CRITICAL_RULES.has(r.code)) && hit(r);
+  // chip counts follow the search (and «Критичные»), so a chip never promises rules the list will not show
+  const countIn = (codes: readonly string[]) => RULE_CATALOG.filter((r) => codes.includes(r.code) && match(r)).length;
+  const allCount = RULE_CATALOG.filter(match).length;
+  const critCount = RULE_CATALOG.filter((r) => CRITICAL_RULES.has(r.code) && hit(r) && (cat === "all" || RULE_CATS.find((c) => c.key === cat)?.codes.includes(r.code))).length;
   const byCode = useMemo(() => new Map(RULE_CATALOG.map((r) => [r.code as string, r])), []);
   const grouped = RULE_CATS.filter((c) => cat === "all" || c.key === cat).map((c) => ({
     key: c.key as string,
@@ -115,42 +123,30 @@ export function RulesCatalog() {
             ) : null}
           </div>
         </div>
-        <div role="group" aria-label={t("tools.rules.toc")} className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0 [&>button]:shrink-0">
-          <button type="button" className="chip" aria-pressed={cat === "all"} onClick={() => setCat("all")}>
-            {t("tools.rules.all")} <span className="count tabular-nums">{RULE_CATALOG.length}</span>
-          </button>
-          {RULE_CATS.map((c) => (
-            <button key={c.key} type="button" className="chip" aria-pressed={cat === c.key} onClick={() => setCat(cat === c.key ? "all" : c.key)}>
-              {t(`tools.rules.c.${c.key}`)} <span className="count tabular-nums">{c.codes.length}</span>
+        {/* two groups that wrap as wholes: the sections, then «Критичные» + «По номеру» (no lonely divider) */}
+        <div className="grid gap-2 md:flex md:flex-wrap md:items-center md:gap-x-4 md:gap-y-2">
+          <div role="group" aria-label={t("tools.rules.toc")} className="no-scrollbar -mx-4 flex min-w-0 gap-2 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0 [&>button]:shrink-0">
+            <button type="button" className="chip" aria-pressed={cat === "all"} onClick={() => setCat("all")}>
+              {t("tools.rules.all")} <span className="count tabular-nums">{allCount}</span>
             </button>
-          ))}
-          <span className="mx-1 w-px shrink-0 self-stretch bg-line" aria-hidden="true" />
-          <button type="button" className="chip chip-multi" aria-pressed={critOnly} onClick={() => setCritOnly((v) => !v)}>
-            {critOnly ? <Icon name="check" size={16} /> : <span className="h-2 w-2 rounded-full bg-red" aria-hidden="true" />}
-            {t("tools.rules.critOnly")} <span className="count tabular-nums">{CRITICAL_RULES.size}</span>
-          </button>
-          <SortChip on={byNum} onClick={() => setByNum((v) => !v)} className="max-md:hidden" />
+            {RULE_CATS.map((c) => (
+              <button key={c.key} type="button" className="chip" aria-pressed={cat === c.key} onClick={() => setCat(cat === c.key ? "all" : c.key)}>
+                {t(`tools.rules.c.${c.key}`)} <span className="count tabular-nums">{countIn(c.codes)}</span>
+              </button>
+            ))}
+          </div>
+          {/* phones: the second row — the real filter first, its red dot doubles as the legend; sorting on the right */}
+          <div className="flex items-center gap-2">
+            <CritChip on={critOnly} count={critCount} onClick={() => setCritOnly((v) => !v)} />
+            <SortChip on={byNum} onClick={() => setByNum((v) => !v)} className="max-md:ml-auto" />
+          </div>
         </div>
-        {filtered ? (
+        {filtered && found > 0 ? (
           <p className="m-0 flex min-h-10 flex-wrap items-center gap-x-3 text-sm font-semibold text-ink-3" aria-live="polite">
-            <span>{found ? t("tools.rules.found", { n: found }) : t("tools.rules.none")}</span>
-            <button type="button" className="-mx-1 inline-flex min-h-10 items-center gap-1 rounded-full px-1 text-ink-2 underline decoration-1 underline-offset-4 hover:text-ink" onClick={reset}>
-              {t("tools.rules.reset")}
-            </button>
+            <span>{t("tools.rules.found", { n: found })}</span>
+            <ResetLink onClick={reset} />
           </p>
         ) : null}
-        {/* phones: rows carry only the dot — say once what the two colours mean */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold text-ink-2 md:hidden">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-red" aria-hidden="true" />
-            {t("tools.rules.w.crit")}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 rounded-full bg-amber" aria-hidden="true" />
-            {t("tools.rules.w.major")}
-          </span>
-          <SortChip on={byNum} onClick={() => setByNum((v) => !v)} className="ml-auto" />
-        </div>
       </div>
 
       <div className="grid gap-10 md:gap-12">
@@ -234,10 +230,14 @@ export function RulesCatalog() {
           ) : null,
         )}
         {found === 0 ? (
-          <p className="m-0 flex min-h-[72px] items-center gap-3 rounded-card-l border-[1.5px] border-dashed border-ink/25 px-5 text-ink-3">
-            <Icon name="search" size={20} />
-            {t("tools.rules.none")}
-          </p>
+          // one message, with the way out inside it
+          <div className="flex min-h-[72px] flex-wrap items-center gap-x-4 gap-y-1 rounded-card-l border-[1.5px] border-dashed border-ink/25 px-5 py-3 text-ink-3" role="status">
+            <span className="inline-flex items-center gap-3">
+              <Icon name="search" size={20} />
+              {t("tools.rules.none")}
+            </span>
+            <ResetLink onClick={reset} />
+          </div>
         ) : null}
 
         <p className="m-0 -mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-3 md:-mt-6">
@@ -316,6 +316,27 @@ export function RulesCatalog() {
         </section>
       </div>
     </div>
+  );
+}
+
+/** «Сбросить фильтры» as a text button with a 40px target. */
+function ResetLink({ onClick }: { onClick: () => void }) {
+  const { t } = useI18n();
+  return (
+    <button type="button" className="-mx-1 inline-flex min-h-10 items-center gap-1 rounded-full px-1 text-sm font-semibold text-ink-2 underline decoration-1 underline-offset-4 hover:text-ink" onClick={onClick}>
+      {t("tools.rules.reset")}
+    </button>
+  );
+}
+
+/** «Критичные»: multi-select chip; off it shows the red dot used on every critical rule. */
+function CritChip({ on, count, onClick }: { on: boolean; count: number; onClick: () => void }) {
+  const { t } = useI18n();
+  return (
+    <button type="button" className="chip chip-multi shrink-0" aria-pressed={on} onClick={onClick}>
+      {on ? <Icon name="check" size={16} /> : <span className="h-2 w-2 rounded-full bg-red" aria-hidden="true" />}
+      {t("tools.rules.critOnly")} <span className="count tabular-nums">{count}</span>
+    </button>
   );
 }
 

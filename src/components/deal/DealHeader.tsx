@@ -307,16 +307,7 @@ function DealMenu({
             <Icon name="edit" size={18} />
             {t("deal.menu.rename")}
           </button>
-          <a
-            role="menuitem"
-            className="dropdown-item"
-            href={`/api/deals/${encodeURIComponent(detail.deal.id)}/calendar.ics`}
-            download
-            onClick={() => setOpen(false)}
-          >
-            <Icon name="calendar" size={18} />
-            {t("deal.action.ics")}
-          </a>
+          {/* «В календарь (.ics)» lives in one place — the roadmap header, next to the dated tasks it exports */}
           <button
             type="button"
             role="menuitem"

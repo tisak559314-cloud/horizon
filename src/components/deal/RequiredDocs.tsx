@@ -61,19 +61,21 @@ export function RequiredDocs({
               >
                 <DocTypeIcon docType={it.docType} boxed size={18} />
                 <div className="grid min-w-0 gap-1.5">
-                  {/* the status stays on the title line: the title wraps, the pill does not drop under it */}
-                  <div className="flex items-start justify-between gap-x-3">
-                    <span className="min-w-0 flex-1 pt-1 font-display text-[0.92rem] leading-tight font-bold tracking-[-0.01em] break-words">
+                  {/* wide: the status on the title line; phones: the pill goes under the title, so neither the
+                      title nor the document number ever breaks inside a word */}
+                  <div className="flex flex-col items-start gap-1.5 sm:flex-row sm:justify-between sm:gap-x-3">
+                    <span className="min-w-0 max-w-full pt-1 font-display text-[0.92rem] leading-tight font-bold tracking-[-0.01em] hyphens-manual [overflow-wrap:normal] sm:flex-1">
                       {name}
                     </span>
                     {it.document ? (
                       <Link
                         href={`/deals/${encodeURIComponent(dealId)}/documents/${encodeURIComponent(it.document.id)}`}
-                        className="pill pill-ok min-h-10 max-w-[55%] flex-none break-all whitespace-normal hover:underline sm:min-h-8"
+                        className="pill pill-ok min-h-10 max-w-full flex-none whitespace-nowrap hover:underline sm:min-h-8 sm:max-w-[60%]"
                         aria-label={`${t("deal.required.present")}: ${it.document.label}`}
+                        title={it.document.label}
                       >
-                        <Icon name="check" size={14} />
-                        {it.document.label}
+                        <Icon name="check" size={14} className="flex-none" />
+                        <span className="min-w-0 truncate">{it.document.label}</span>
                       </Link>
                     ) : (
                       <span className="pill pill-na flex-none max-sm:hidden">{t("deal.required.noFile")}</span>

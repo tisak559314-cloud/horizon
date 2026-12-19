@@ -298,6 +298,11 @@ export function fmtInt(n: number): string {
   const [i, f] = String(Math.abs(n)).split(".");
   return `${neg ? "-" : ""}${i.replace(/\B(?=(\d{3})+(?!\d))/g, " ")}${f ? "." + f : ""}`;
 }
+/** "2026-12-04" anywhere in a text → "04.12.2026" (UI date format in every language). */
+export function isoDatesToDmy(text: string): string {
+  return text.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (m, y, mo, d) => (isIsoDate(m) ? `${d}.${mo}.${y}` : m));
+}
+
 export function fmtDateRu(iso: string | null | undefined): string {
   if (!iso || !isIsoDate(iso)) return "—";
   const [y, m, d] = iso.split("-");

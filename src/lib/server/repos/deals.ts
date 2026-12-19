@@ -1,6 +1,7 @@
 import type { BankRole, Deal, DealMode, Lang, TransportMode } from "@/lib/types";
 import { getDb } from "../db";
 import { newId, nowIso } from "../util";
+import { deleteNotificationsOfDeal } from "./notifications";
 
 type DealRow = {
   id: string;
@@ -117,6 +118,11 @@ export function updateDeal(id: string, patch: Partial<Deal> & { titleAuto?: bool
   return getDeal(id)!;
 }
 
+/** Deletes the deal with its notifications in one transaction (child tables cascade; notifications too since migration 2). */
 export function deleteDeal(id: string): void {
-  getDb().prepare("DELETE FROM deals WHERE id = ?").run(id);
+  const db = getDb();
+  db.transaction(() => {
+    deleteNotificationsOfDeal(id);
+    db.prepare("DELETE FROM deals WHERE id = ?").run(id);
+  })();
 }

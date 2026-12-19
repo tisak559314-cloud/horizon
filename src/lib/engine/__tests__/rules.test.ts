@@ -127,6 +127,15 @@ describe("rule 15 — presentation", () => {
     expect(f.status).toBe("discrepancy");
     expect(f.details.lastPresentationDate).toBe("2026-11-28");
   });
+  it("CF-5: late finding counts from the legal last day and does not advise an earlier day", () => {
+    const base = referenceCheckInput();
+    const f = byRule(runChecks({ ...base, today: "2026-12-19", deal: { ...base.deal, plannedPresentationDate: null } }), "15")[0];
+    expect(f.status).toBe("discrepancy");
+    expect(f.details.difference).toBe(21); // 28.11 → 19.12
+    expect(f.title).toBe("Подача позже срока на 21 дн.");
+    expect(f.message).toContain("Последний день подачи — сб 28.11.2026");
+    expect(f.message).not.toMatch(/подать до/);
+  });
   it("without planned date uses today", () => {
     const base = referenceCheckInput();
     const f = byRule(runChecks({ ...base, today: "2026-11-25", deal: { ...base.deal, plannedPresentationDate: null } }), "15")[0];
@@ -196,5 +205,17 @@ describe("engine-wide behaviour", () => {
     for (const f of uz.findings) expect(f.title + f.message).not.toMatch(/[Ѐ-ӿ]/);
     const en = runChecks(referenceCheckInput({ lang: "en" }));
     expect(en.finalLine).toMatch(/final decision rests with the bank/);
+  });
+});
+
+describe("final line wording (D8)", () => {
+  it("leads with the counts and one instruction", async () => {
+    const { finalLine } = await import("../messages");
+    expect(finalLine("ru", { discrepancy: 1, needs_review: 0, missing: 0 })).toBe("Расхождений: 1 — устраните до подачи в банк. Окончательное решение принимает банк.");
+    expect(finalLine("ru", { discrepancy: 1, needs_review: 2, missing: 1 })).toBe(
+      "Расхождений: 1, требуют проверки: 2, не хватает документов: 1 — устраните до подачи в банк. Окончательное решение принимает банк.",
+    );
+    expect(finalLine("en", { discrepancy: 0, needs_review: 1, missing: 0 })).toBe("Need review: 1 — resolve before presenting to the bank. The final decision rests with the bank.");
+    expect(finalLine("uz", { discrepancy: 2, needs_review: 0, missing: 0 })).toMatch(/^Nomuvofiqliklar: 2 — /);
   });
 });

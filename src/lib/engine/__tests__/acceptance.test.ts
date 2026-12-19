@@ -292,3 +292,33 @@ describe("acceptance 14 — same loan in both variants, no bridge", () => {
     expect(res.totalExtraCost).toBe(0);
   });
 });
+
+describe("CF-1 — explicit 'missing' rows for optional fields do not block the clean result", () => {
+  // what an AI read stored before the fix: fields the document simply does not print, as status "missing"
+  const withMissingRows = (docs: ReturnType<typeof referenceDocs>) => {
+    let out = setFact(docs, "CERT_ORIGIN", "net_weight", null, { status: "missing", rawText: null, source: "ai" });
+    out = setFact(out, "CERT_ORIGIN", "lc_number_ref", null, { status: "missing", rawText: null, source: "ai" });
+    out = setFact(out, "INVOICE", "discount_amount", null, { status: "missing", rawText: null, source: "ai" });
+    out = setFact(out, "INVOICE", "charges_amount", null, { status: "missing", rawText: null, source: "ai" });
+    out = setFact(out, "CMR", "stamp_present", null, { status: "missing", rawText: null, source: "ai" });
+    return out;
+  };
+
+  it("sample set with PL v1: only the rule 10 discrepancy, nothing to review", () => {
+    const r = runChecks(referenceCheckInput({ documents: withMissingRows(scenarioPL99()) }));
+    expect(disc(r).map((f) => f.key)).toEqual(["10:PACKING_LIST:pl-01"]);
+    expect(r.summary.needs_review).toBe(0);
+  });
+
+  it("after PL v2 the sample set is clean", () => {
+    const r = runChecks(referenceCheckInput({ documents: withMissingRows(replaceDoc(scenarioPL99(), plV2())) }));
+    expect(open(r)).toEqual([]);
+    expect(r.finalLine).toMatch(/открытых расхождений нет/);
+  });
+
+  it("a 'missing' row still counts when the LC requires the reference", () => {
+    const docs = setFact(referenceDocs(), "INVOICE", "lc_number_ref", null, { status: "missing", rawText: null, source: "ai" });
+    const r = runChecks(referenceCheckInput({ documents: docs }));
+    expect(byRule(r, "04").some((f) => f.status === "needs_review" || f.status === "discrepancy")).toBe(true);
+  });
+});

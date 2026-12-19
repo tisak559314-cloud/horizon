@@ -7,7 +7,11 @@ import { pick } from "./messages";
 
 const ORIGINAL_TRANSPORT_DOCS = ["CMR", "BILL_OF_LADING", "AIR_WAYBILL"];
 
-export function computeDeadlines(terms: LcTerms, opts: { shipmentDate?: string | null; lang: Lang }): DeadlineInfo {
+/**
+ * `shipmentSource` tells what `shipmentDate` is (the transport document's date or the planned one); when it is not
+ * given, the result leaves `shipmentSource` out for a passed date (the UI then infers it).
+ */
+export function computeDeadlines(terms: LcTerms, opts: { shipmentDate?: string | null; shipmentSource?: "actual" | "planned"; lang: Lang }): DeadlineInfo {
   const lang = opts.lang;
   const warnings: string[] = [];
   const latest = isValidIso(terms.latestShipmentDate) ? terms.latestShipmentDate : null;
@@ -118,6 +122,7 @@ export function computeDeadlines(terms: LcTerms, opts: { shipmentDate?: string |
     latestShipmentDate: latest,
     expiryDate: expiry,
     shipmentDate: shipment,
+    ...(actualShipment ? (opts.shipmentSource ? { shipmentSource: opts.shipmentSource } : {}) : { shipmentSource: latest ? ("latest" as const) : null }),
     presentationPeriodDays: period,
     presentationPeriodSource: periodSource,
     lastPresentationDate: lastPresentation,

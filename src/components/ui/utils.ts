@@ -64,6 +64,15 @@ export function safeNext(next: string | null | undefined, fallback = "/deals"): 
   return next;
 }
 
+/**
+ * Link between /login and /register that keeps the visitor's `next` target (only a safe in-app one).
+ * @example withNext("/register", "/deals/new?mode=check") // "/register?next=%2Fdeals%2Fnew%3Fmode%3Dcheck"
+ */
+export function withNext(path: string, next: string | null | undefined): string {
+  const target = safeNext(next, "");
+  return target ? `${path}?next=${encodeURIComponent(target)}` : path;
+}
+
 /** Initials for an avatar: "Dilnoza Karimova" → "DK". */
 export function initials(name: string | null | undefined): string {
   const parts = (name ?? "").trim().split(/\s+/).filter(Boolean);

@@ -1,5 +1,4 @@
 "use client";
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/api-client";
 import { useI18n } from "@/lib/i18n";
@@ -30,7 +29,6 @@ export default function SettingsPage() {
 
 function Settings() {
   const { t, lang, setLang } = useI18n();
-  const router = useRouter();
   const { user, org, settings, setSettings, logout } = useAuth();
   const { success, error } = useToast();
   const [days, setDays] = useState<number[]>(settings?.reminderDays ?? [14, 10, 7, 3, 1, 0]);
@@ -147,9 +145,9 @@ function Settings() {
             type="button"
             className="inline-flex min-h-11 items-center gap-2 rounded-full px-4 font-semibold text-ink-3 transition-colors hover:bg-paper hover:text-[var(--color-red-ink)]"
             onClick={async () => {
+              // logout() itself goes to «/» (not to /login?next=/settings)
               await logout();
               success(t("settings.loggedOut"));
-              router.push("/");
             }}
           >
             <Icon name="logout" size={18} />

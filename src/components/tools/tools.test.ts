@@ -141,7 +141,7 @@ describe("builder form → DraftInput", () => {
   });
   it("round-trips a saved draft input", () => {
     const f = formFromInput({ docNumber: "INV-046", quantity: 100000, unitPrice: 2.5, packages: [{ cartons: 1000, pcsPerCarton: 99 }] }, ids());
-    expect(f.quantity).toBe("100000");
+    expect(f.quantity).toBe("100 000"); // AI-11: comes back as typed, not as raw "100000"
     expect(f.packages[0].pcsPerCarton).toBe("99");
     expect(toDraftInput("INVOICE", f).input).toEqual({ docNumber: "INV-046", quantity: 100000, unitPrice: 2.5 });
   });

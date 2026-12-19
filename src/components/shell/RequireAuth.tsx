@@ -10,16 +10,17 @@ import { useAuth } from "./AuthProvider";
  * @example export default function Page() { return <RequireAuth><Deals /></RequireAuth>; }
  */
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { status } = useAuth();
+  const { status, isLeaving } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const t = useT();
 
   useEffect(() => {
-    if (status !== "anon") return;
+    // a deliberate logout goes to «/» by itself; asking to log back into this page would hand it to the next person
+    if (status !== "anon" || isLeaving()) return;
     const next = pathname + (typeof window !== "undefined" ? window.location.search : "");
     router.replace(`/login?next=${encodeURIComponent(next)}`);
-  }, [status, pathname, router]);
+  }, [status, pathname, router, isLeaving]);
 
   if (status !== "user") return <PageSkeleton label={t("common.loading")} shape={skeletonFor(pathname)} />;
   return <>{children}</>;

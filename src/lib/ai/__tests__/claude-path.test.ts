@@ -8,7 +8,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { aiStatus, chatStream, extractDocumentFacts, extractLcTerms, summarizeFindings, type FileInput } from "@/lib/ai";
+import { aiStatus, buildDraft, chatStream, extractAmendment, extractDocumentFacts, extractLcTerms, summarizeFindings, type FileInput } from "@/lib/ai";
+import { referenceTerms } from "@/lib/fixtures/lc2026001";
 import { resetClient } from "@/lib/ai/client";
 import type { CheckResult } from "@/lib/types";
 
@@ -68,24 +69,25 @@ beforeEach(() => {
   requests.length = 0;
 });
 
+/** LC as the model returns it: sentinels ("" / -1 / "none" / "not_stated") instead of null (no union-typed params). */
 const LC_AI = {
   lcNumber: "LC-2026-001", formOfCredit: "IRREVOCABLE", issueDate: "2026-11-02", applicableRules: "UCP LATEST VERSION",
   issuingBank: "Berliner Handelsbank AG, Berlin", advisingBank: "KDB Bank Uzbekistan, Tashkent", nominatedBank: "KDB Bank Uzbekistan, Tashkent",
   exporterBankRole: "nominated",
   applicant: { name: "Berlin Fashion GmbH", address: "Friedrichstrasse 100, 10117 Berlin, Germany", country: "Germany" },
   beneficiary: { name: "Azam Textile LLC", address: "12 Bunyodkor Avenue, Chilanzar, Tashkent, Uzbekistan", country: "Uzbekistan" },
-  currency: "USD", amount: 500000, amountQualifier: null, amountTolerancePct: null, goodsDescription: "100% COTTON T-SHIRTS",
-  quantity: 100000, quantityUnit: "PCS", quantityQualifier: "exact", quantityTolerancePct: null, unitPrice: 5, incoterms: "DAP BERLIN",
+  currency: "USD", amount: 500000, amountQualifier: "none", amountTolerancePct: { plus: -1, minus: -1 }, goodsDescription: "100% COTTON T-SHIRTS",
+  quantity: 100000, quantityUnit: "PCS", quantityQualifier: "exact", quantityTolerancePct: { plus: -1, minus: -1 }, unitPrice: 5, incoterms: "DAP BERLIN",
   partialShipments: "prohibited", transhipment: "prohibited", transportMode: "road", placeOfReceipt: "TASHKENT, UZBEKISTAN",
-  portOfLoading: null, portOfDischarge: null, placeOfDelivery: "BERLIN, GERMANY", latestShipmentDate: "2026-11-20",
-  presentationPeriodDays: 10, expiryDate: "2026-12-04", expiryPlace: "TASHKENT", paymentTerms: "sight", deferredDays: null,
-  previouslyDrawnAmount: null,
+  portOfLoading: "", portOfDischarge: "", placeOfDelivery: "BERLIN, GERMANY", latestShipmentDate: "2026-11-20",
+  presentationPeriodDays: 10, expiryDate: "2026-12-04", expiryPlace: "TASHKENT", paymentTerms: "sight", deferredDays: -1,
+  previouslyDrawnAmount: -1,
   requiredDocuments: [
-    { docType: "INVOICE", description: "SIGNED COMMERCIAL INVOICE IN 3 ORIGINALS INDICATING LC NUMBER LC-2026-001.", originals: 3, copies: null, issuer: null, mustReference: ["lc_number"], mustBeSigned: true, page: 2 },
-    { docType: "OTHER", description: "PACKING LIST IN 2 ORIGINALS.", originals: 2, copies: null, issuer: null, mustReference: [], mustBeSigned: null, page: 2 },
+    { docType: "INVOICE", description: "SIGNED COMMERCIAL INVOICE IN 3 ORIGINALS INDICATING LC NUMBER LC-2026-001.", originals: 3, copies: -1, issuer: "", mustReference: ["lc_number"], mustBeSigned: "yes", page: 2 },
+    { docType: "OTHER", description: "PACKING LIST IN 2 ORIGINALS.", originals: 2, copies: -1, issuer: "", mustReference: [], mustBeSigned: "not_stated", page: 2 },
   ],
   additionalConditions: [],
-  charges: null,
+  charges: "",
   evidence: [{ field: "latestShipmentDate", quote: ":44C: 261120", page: 1 }],
   unreadable: [],
 };
@@ -105,6 +107,14 @@ describe("Claude path (local fake API)", () => {
     expect(r.terms.requiredDocuments.map((d) => d.docType)).toEqual(["INVOICE", "PACKING_LIST"]);
     expect(r.terms.requiredDocuments[0].id).toBe("rd1");
     expect(r.warnings).toEqual([]); // AI and text layer agree on the compared fields
+    // sentinels are mapped back to null
+    expect(r.terms.portOfLoading).toBeNull();
+    expect(r.terms.amountQualifier).toBeNull();
+    expect(r.terms.amountTolerancePct).toBeNull();
+    expect(r.terms.deferredDays).toBeNull();
+    expect(r.terms.charges).toBeNull();
+    expect(r.terms.requiredDocuments[0]).toMatchObject({ copies: null, issuer: null, mustBeSigned: true, originals: 3 });
+    expect(r.terms.requiredDocuments[1].mustBeSigned).toBeNull();
 
     expect(requests).toHaveLength(1);
     const { body, headers } = requests[0];
@@ -174,7 +184,13 @@ describe("Claude path (local fake API)", () => {
   });
 
   it("summary verdict stays computed by code even if the model writes otherwise", async () => {
-    handler = (_b, _h, res) => json(res, 200, message(JSON.stringify({ headline: "Всё отлично", pros: ["a"], cons: [], recommendations: ["b"] })));
+    handler = (_b, _h, res) =>
+      json(res, 200, message(JSON.stringify({
+        headline: "Всё отлично",
+        pros: ["a", "Подписи и печати на всех документах есть", "b", "c", "d", "e"],
+        cons: [{ ids: ["99:invented"], text: "Выдуманная проблема" }],
+        recommendations: ["b"],
+      })));
     const result: CheckResult = {
       findings: [{ id: "1", key: "10:x", ruleCode: "10", ruleVersion: "10@1.0", status: "discrepancy", severity: "major", title: "Разница", message: "m", action: null, responsible: null, requirementQuote: null, details: {}, refs: [], affectedDocumentVersionIds: [] }],
       coverage: { required: [], missing: [], notCovered: [], manualChecks: [], complete: true },
@@ -186,6 +202,9 @@ describe("Claude path (local fake API)", () => {
     expect(s.verdict).toBe("fix_needed");
     expect(s.model).toBe("claude-opus-5-5");
     expect((requests[0].body.output_config as { effort: string }).effort).toBe("medium");
+    // CF-9 / D8: the open discrepancy the model left out is added from the rules; invented items and paper claims are dropped
+    expect(s.cons).toEqual(["Разница — m"]);
+    expect(s.pros).toEqual(["a", "b", "c", "d"]);
   });
 
   it("chatStream pipes text deltas from SSE", async () => {
@@ -205,6 +224,31 @@ describe("Claude path (local fake API)", () => {
     const text = await new Response(chatStream({ context: "Сделка LC-2026-001", messages: [{ role: "user", content: "Что не так?" }], lang: "ru" })).text();
     expect(text).toBe("Правило 10: PL-01 v1.");
     expect(String(requests[0].body.system)).toContain("<deal_context>");
+  });
+
+  it("amendment: AI failure is reported as a warning, not dropped (CF-2)", async () => {
+    handler = (_b, _h, res) => json(res, 400, { type: "error", error: { type: "invalid_request_error", message: "bad" } });
+    const r = await extractAmendment(load("LC-2026-001-AMD1.pdf"), referenceTerms(), "ru");
+    expect(r.warnings.length).toBeGreaterThan(0);
+    expect(r.changes.latestShipmentDate).toBe("2026-11-25"); // text layer still reads it
+  });
+
+  it("draft notes: dates sent and returned as DD.MM.YYYY (AI-6)", async () => {
+    handler = (_b, _h, res) => json(res, 200, message(JSON.stringify({ notes: ["Отгрузите не позднее 2026-11-20, подайте до 2026-12-04."] })));
+    const d = await buildDraft({ docType: "INVOICE", terms: referenceTerms(), input: { quantity: 100000, unitPrice: 5 }, lang: "ru" });
+    expect(d.notes.at(-1)).toBe("Отгрузите не позднее 20.11.2026, подайте до 04.12.2026.");
+    const content = JSON.stringify(requests[0].body.messages);
+    expect(content).toContain("20.11.2026");
+    expect(content).not.toContain("2026-11-20");
+    expect(String(requests[0].body.system)).toContain("DD.MM.YYYY");
+  });
+
+  it("chat prompt: cite rules in the user's language (AI-5)", async () => {
+    handler = (_b, _h, res) => json(res, 400, { type: "error", error: { type: "invalid_request_error", message: "bad" } });
+    await new Response(chatStream({ context: "x", messages: [{ role: "user", content: "?" }], lang: "uz" })).text();
+    const sys = String(requests[0].body.system);
+    expect(sys).toContain("10-qoida, PL-01 v1");
+    expect(sys).toMatch(/Never copy English words/);
   });
 
   it("chatStream writes an apology line on API errors", async () => {

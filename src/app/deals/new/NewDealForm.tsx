@@ -14,7 +14,7 @@ import { ProgressBar } from "@/components/ui/ProgressBar";
 import { Spinner } from "@/components/ui/Spinner";
 import { useToast } from "@/components/ui/Toast";
 import { UPLOAD_ACCEPT, uploadForm } from "@/components/ui/upload";
-import { acceptLabel, uploadPercent } from "@/components/ui/utils";
+import { acceptLabel, cx, uploadPercent } from "@/components/ui/utils";
 import { RequireAuth } from "@/components/shell/RequireAuth";
 import { ModeChoice } from "@/components/shell/ModeChoice";
 import { useStartDemo } from "@/components/shell/useStartDemo";
@@ -74,17 +74,27 @@ function Form({ maxMb }: { maxMb: number }) {
   const [docFiles, setDocFiles] = useState<File[]>([]);
   const [docTypes, setDocTypes] = useState<Record<string, DocType | "">>({});
   const [touched, setTouched] = useState(false);
+  /** Phones: «Детали сделки» is folded into one row until opened (null = not touched: open when something is filled). */
+  const [detailsUserOpen, setDetailsUserOpen] = useState<boolean | null>(null);
 
   const [phase, setPhase] = useState<"idle" | "creating" | "uploading" | "failed" | "done">("idle");
   const [jobs, setJobs] = useState<Job[]>([]);
   const [dealId, setDealId] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const lcRef = useRef<HTMLDivElement>(null);
   /** Files already uploaded to this deal (a retry skips them). */
   const uploaded = useRef(new Set<string>());
 
   const working = phase === "creating" || phase === "uploading" || phase === "done";
+  // once the deal exists (an upload failed after it was created) its mode and details are the deal's: a retry only
+  // re-sends the files, so editing them here would be silently ignored — they are locked and changed in the deal itself
+  const created = dealId !== null;
+  const detailsLocked = working || created;
   const lcMissing = lcFiles.length === 0;
   const doneCount = jobs.filter((j) => j.status === "done").length;
+
+  const detailsFilled = !!(title.trim() || bank || bankRole || transport);
+  const detailsOpen = detailsUserOpen ?? detailsFilled;
 
   const bankName = useMemo(() => {
     if (bank === "OTHER") return bankOther.trim() || null;
@@ -159,7 +169,17 @@ function Form({ maxMb }: { maxMb: number }) {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setTouched(true);
-    if (!mode || lcMissing || working) return;
+    if (lcMissing) {
+      // the main button sits far below the LC field: bring the field and its error into view, focus its picker
+      // (after React commits the error line under it, so the whole field lands in view)
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      setTimeout(() => {
+        lcRef.current?.querySelector<HTMLElement>('[role="button"]')?.focus({ preventScroll: true });
+        lcRef.current?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+      }, 0);
+      return;
+    }
+    if (!mode || working) return;
 
     const shipping = mode === "check" ? docFiles : [];
     const all: Array<{ file: File; docType: DocType | "" }> = [
@@ -212,7 +232,7 @@ function Form({ maxMb }: { maxMb: number }) {
           <StepNum n={1} done={!!mode} />
           {t("new.step1")}
         </h2>
-        <ModeChoice value={mode} onSelect={chooseMode} compact={!!mode} />
+        <ModeChoice value={mode} onSelect={chooseMode} compact={!!mode} disabled={created} />
       </section>
 
       {mode && (
@@ -223,21 +243,23 @@ function Form({ maxMb }: { maxMb: number }) {
           </h2>
 
           <div className="card grid gap-5">
-            <Field label={t("new.lc")} aside={t("common.required")} error={touched && lcMissing ? t("new.lcRequired") : undefined}>
-              <Dropzone
-                label={t("new.lc")}
-                files={lcFiles}
-                onChange={setLcFiles}
-                accept={ACCEPT}
-                maxMb={maxMb}
-                hint={t("new.lcHint", { f: acceptLabel(ACCEPT), n: maxMb })}
-                invalid={touched && lcMissing}
-                disabled={working}
-                locked={working}
-                showRejected
-                fileState={(f) => stateOf(f, "LC")}
-              />
-            </Field>
+            <div ref={lcRef} className="scroll-mt-24">
+              <Field label={t("new.lc")} aside={t("common.required")} error={touched && lcMissing ? t("new.lcRequired") : undefined}>
+                <Dropzone
+                  label={t("new.lc")}
+                  files={lcFiles}
+                  onChange={setLcFiles}
+                  accept={ACCEPT}
+                  maxMb={maxMb}
+                  hint={t("new.lcHint", { f: acceptLabel(ACCEPT), n: maxMb })}
+                  invalid={touched && lcMissing}
+                  disabled={working}
+                  locked={working}
+                  showRejected
+                  fileState={(f) => stateOf(f, "LC")}
+                />
+              </Field>
+            </div>
 
             {mode === "check" && (
               <Field label={t("new.docs")} aside={t("new.docsLater")} hint={t("new.docsHint")}>
@@ -274,19 +296,28 @@ function Form({ maxMb }: { maxMb: number }) {
             )}
           </div>
 
-          <h2 id="step3" className="step-h mt-5">
+          {/* phones: the optional step folds into one row, so the main button stays right under the files */}
+          <h2 className="step-h mt-5 sm:hidden">
+            <button type="button" className="step-toggle" aria-expanded={detailsOpen} aria-controls="step3-body" onClick={() => setDetailsUserOpen(!detailsOpen)}>
+              <StepNum n={3} done={false} />
+              {t("new.step3")}
+              <span className="step-aside">{created ? t("new.detailsLocked") : t("common.optional")}</span>
+              <Icon name="chevron-down" size={20} className={cx("step-chev", detailsOpen && "is-open")} />
+            </button>
+          </h2>
+          <h2 id="step3" className="step-h mt-5 max-sm:hidden">
             <StepNum n={3} done={false} />
             {t("new.step3")}
-            <span className="step-aside">{t("common.optional")}</span>
+            <span className="step-aside">{created ? t("new.detailsLocked") : t("common.optional")}</span>
           </h2>
-          <div className="card grid gap-5" role="group" aria-labelledby="step3">
+          <div id="step3-body" className={cx("card grid gap-5", !detailsOpen && "max-sm:hidden")} role="group" aria-labelledby="step3">
             <Field label={t("new.titleLabel")}>
-              <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("new.titlePh")} disabled={working} maxLength={140} />
+              <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("new.titlePh")} disabled={detailsLocked} maxLength={140} />
             </Field>
 
             <div className="grid gap-5 md:grid-cols-2">
               <Field label={t("new.bank")}>
-                <Select value={bank} onChange={(e) => setBank(e.target.value as BankId | "")} disabled={working}>
+                <Select value={bank} onChange={(e) => setBank(e.target.value as BankId | "")} disabled={detailsLocked}>
                   <option value="">{t("new.bank.choose")}</option>
                   {BANKS.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -297,14 +328,14 @@ function Form({ maxMb }: { maxMb: number }) {
               </Field>
               {bank === "OTHER" && (
                 <Field label={t("new.bankOther")}>
-                  <Input value={bankOther} onChange={(e) => setBankOther(e.target.value)} placeholder={t("new.bankOtherPh")} disabled={working} />
+                  <Input value={bankOther} onChange={(e) => setBankOther(e.target.value)} placeholder={t("new.bankOtherPh")} disabled={detailsLocked} />
                 </Field>
               )}
             </div>
 
             <OptionRow label={t("new.bankRole")} hint={`${t("new.bankRoleHint")} · ${t("new.bankRoleUnset")}`}>
               {BANK_ROLES.map((r) => (
-                <Chip key={r} selected={bankRole === r} onClick={() => setBankRole((v) => (v === r ? null : r))} disabled={working}>
+                <Chip key={r} selected={bankRole === r} onClick={() => setBankRole((v) => (v === r ? null : r))} disabled={detailsLocked}>
                   {t(`bankRole.${r}`)}
                 </Chip>
               ))}
@@ -312,7 +343,7 @@ function Form({ maxMb }: { maxMb: number }) {
 
             <OptionRow label={t("new.transport")} hint={transport ? undefined : t("new.transportHint")}>
               {TRANSPORTS.map((m) => (
-                <Chip key={m} selected={transport === m} onClick={() => setTransport((v) => (v === m ? null : m))} disabled={working}>
+                <Chip key={m} selected={transport === m} onClick={() => setTransport((v) => (v === m ? null : m))} disabled={detailsLocked}>
                   {t(`transport.${m}`)}
                 </Chip>
               ))}
@@ -326,7 +357,7 @@ function Form({ maxMb }: { maxMb: number }) {
 
             <OptionRow label={t("new.reportLang")}>
               {LANGS.map((l) => (
-                <Chip key={l} selected={reportLanguage === l} onClick={() => setReportLanguage(l)} disabled={working}>
+                <Chip key={l} selected={reportLanguage === l} onClick={() => setReportLanguage(l)} disabled={detailsLocked}>
                   {t(`lang.${l}`)}
                 </Chip>
               ))}

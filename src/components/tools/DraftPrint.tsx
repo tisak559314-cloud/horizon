@@ -51,6 +51,11 @@ export function DraftPrint({ dealId, draftId }: { dealId: string; draftId: strin
     () =>
       api<{ draft: DraftDocument }>(`/api/drafts/${encodeURIComponent(draftId)}`).then(
         (r) => {
+          // a draft of another deal under this deal's address is «not found» (as on the kit page)
+          if (r.draft.dealId !== dealId) {
+            setNotFound(true);
+            return;
+          }
           setDraft(r.draft);
           setError(null);
         },
@@ -59,7 +64,7 @@ export function DraftPrint({ dealId, draftId }: { dealId: string; draftId: strin
           else setError(e instanceof Error ? e.message : t("common.error"));
         },
       ),
-    [draftId, t],
+    [draftId, dealId, t],
   );
 
   useEffect(() => {
@@ -95,7 +100,17 @@ export function DraftPrint({ dealId, draftId }: { dealId: string; draftId: strin
         </Link>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {title ? <h1 className="h3 m-0 min-w-0 break-words">{title}</h1> : error ? <h1 className="h3 m-0">{t("tools.print.title")}</h1> : <Skeleton w={240} h={28} />}
+            {title && draft ? (
+              <h1 className="h3 m-0 min-w-0 break-words">
+                {t(`tools.b.type.${draft.docType}`)}
+                {draft.number ? (
+                  <>
+                    {" "}
+                    <span className="whitespace-nowrap">{draft.number}</span>
+                  </>
+                ) : null}
+              </h1>
+            ) : error ? <h1 className="h3 m-0">{t("tools.print.title")}</h1> : <Skeleton w={240} h={28} />}
             {draft?.attachedDocumentVersionId ? <Badge tone="ok">{t("tools.b.inDeal")}</Badge> : draft ? <Badge>{t("tools.b.draft")}</Badge> : null}
           </div>
           {draft ? (

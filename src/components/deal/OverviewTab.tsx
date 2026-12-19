@@ -9,7 +9,7 @@ import { Spinner } from "@/components/ui/Spinner";
 import { Sticker } from "@/components/ui/Sticker";
 import { Amendments } from "./Amendments";
 import { DeadlinesPanel } from "./DeadlinesPanel";
-import { requiredCoverage } from "./helpers";
+import { actualShipmentDate, extractionWarning, requiredCoverage } from "./helpers";
 import { LcTermsCard } from "./LcTermsCard";
 import { RequiredDocs } from "./RequiredDocs";
 import { Roadmap } from "./Roadmap";
@@ -33,6 +33,7 @@ export function OverviewTab({
 }) {
   const { deal, lc, effectiveTerms, deadlines, amendments, tasks, documents } =
     detail;
+  const t = useT();
   const coverage = requiredCoverage(effectiveTerms, documents);
   const roadmapFirst = deal.mode === "roadmap";
 
@@ -55,12 +56,16 @@ export function OverviewTab({
     );
   }
 
+  // the LC was read, but not as it should have been (e.g. the AI failed and the text layer was used)
+  const lcDoc = lc.documentVersionId ? documents.find((d) => d.id === lc.documentVersionId) : undefined;
+  const lcWarning = lcDoc ? extractionWarning(lcDoc, detail.ai.enabled, t) : null;
   const termsCard = (
     <LcTermsCard
       dealId={deal.id}
       lc={lc}
       terms={effectiveTerms}
       amendments={amendments}
+      warning={lcWarning}
       onChanged={onChanged}
     />
   );
@@ -86,19 +91,29 @@ export function OverviewTab({
         <LastCheck detail={detail} onOpen={onOpenCheck} />
       ) : null}
       {deadlines ? (
-        // «Начать» on phones: the plan first — its first task is the nearest deadline
-        <div className={cx(roadmapFirst && "max-md:order-last")}>
-          <DeadlinesPanel deadlines={deadlines} today={today} tasks={tasks} issueDate={effectiveTerms.issueDate} />
+        // «Начать» on phones: the plan first — its first task is the nearest deadline; the dates right after it,
+        // before the static LC fields (order classes below; desktop keeps the dates on top)
+        <div className={cx(roadmapFirst && "max-md:order-2")}>
+          <DeadlinesPanel
+            deadlines={deadlines}
+            today={today}
+            tasks={tasks}
+            issueDate={effectiveTerms.issueDate}
+            actualShipment={actualShipmentDate(detail)}
+          />
         </div>
       ) : null}
       {roadmapFirst ? (
-        // «Начать»: the plan is the main thing — wide column; what to prepare and the LC terms beside it
-        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-          <div className="grid gap-5">{roadmap}</div>
-          <div className="grid gap-5">
-            {required}
-            {termsCard}
-            {amend}
+        // «Начать»: the plan is the main thing — wide column; what to prepare and the LC terms beside it.
+        // Phones: the two columns dissolve into the page grid → roadmap · dates · documents · LC terms.
+        <div className="grid items-start gap-5 max-md:contents lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+          <div className="grid gap-5 max-md:order-1">{roadmap}</div>
+          <div className="grid gap-5 max-md:contents">
+            <div className="max-md:order-3">{required}</div>
+            <div className="grid gap-5 max-md:order-4">
+              {termsCard}
+              {amend}
+            </div>
           </div>
         </div>
       ) : (
@@ -146,17 +161,19 @@ function LastCheck({ detail, onOpen }: { detail: DealDetail; onOpen?: () => void
           <span className="font-sans text-[0.9rem] font-semibold whitespace-nowrap text-ink-3">· {t("deal.lastCheck.ok", { n: s.ok })}</span>
         </span>
         <span className="text-[0.8rem] font-semibold text-ink-3 tabular-nums">
-          {t("deal.lastCheck.label", { date: `${fmtDate(when.day)} ${when.time}` })}
+          {/* date and time never part: a no-break space between them */}
+          {t("deal.lastCheck.label", { date: `${fmtDate(when.day)}\u00a0${when.time}` })}
           {run.stale ? <span className="text-amber-ink"> · {t("deal.check.staleShort")}</span> : null}
         </span>
       </span>
+      {/* a status row, not a second named action: the header's black button is the one «К расхождению» —
+          the whole row still opens «Сверка», marked by the arrow alone */}
       {onOpen ? (
-        <span className="hidden flex-none items-center gap-1.5 text-[0.85rem] font-semibold text-ink-2 sm:inline-flex">
-          {t("deal.lastCheck.open")}
-          <Icon name="arrow-right" size={16} />
-        </span>
+        <>
+          <Icon name="arrow-right" size={18} className="flex-none text-ink-2" />
+          <span className="sr-only">{t("deal.lastCheck.open")}</span>
+        </>
       ) : null}
-      {onOpen ? <Icon name="arrow-right" size={18} className="flex-none text-ink-2 sm:hidden" /> : null}
     </>
   );
   const cls = "flex w-full items-center gap-3.5 rounded-card-l border border-line bg-paper px-4 py-3 text-left md:px-5";
